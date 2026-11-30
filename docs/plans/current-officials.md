@@ -25,7 +25,6 @@ done."
   the office name, then the official's name and party. Most offices have one
   official. Offices with more than one (U.S. Senate) list each person under
   the same office name.
-- One plain line under the list: "Local offices are not included yet."
 - Clicking an office opens one new page, the office page, the same way
   clicking a race opens `ElectionPage`. It shows the office's existing
   3-bullet description (`offices.summary`, rendered like `officeSummaryLines`
@@ -56,6 +55,14 @@ done."
   Governor and the rest of the Council of State (2024), staggered county and
   school boards, offices in most cities (most NC cities voted in 2025; some,
   such as Raleigh, voted in 2026), and many judges.
+- Local geography: NC has 100 county, 118 school district, and 772 place
+  rows, but no city ward or county commissioner district polygons
+  (`district_components` has 0 NC rows). NC county-level judges and district
+  attorneys are stored on county rows (47 and 7 races in 2026).
+  `backend/src/pipeline/elections/atLargeBoardSeats.ts` and `subDistrictSeat.ts`
+  already tell apart seats elected by the whole body's voters from seats
+  elected by one ward, and ward polygons load through
+  `manual:ward-boundaries:import`.
 - NC General Assembly terms start Jan 1, 2027. U.S. House and the U.S. Senate
   seat on the 2026 ballot turn over Jan 3, 2027.
 - Redistricting: NC voted on new U.S. House lines in 2026.
@@ -95,12 +102,23 @@ the outgoing holder to the newcomer on that day with no extra job.
   payload contract and validator in `src/contracts` and a writer that can be
   run more than once without creating duplicates. Follow the existing roster
   stage.
-- Seats not on the 2026 ballot (Budd, the Council of State): research the
-  current holder from the official roster.
-- Seats on the 2026 ballot (U.S. House, the 2026 U.S. Senate seat, the General
-  Assembly): research the incoming holder from certified results and load the
-  new term starting on its swearing-in date. Official rosters do not list
-  members-elect.
+- Seats not on the 2026 ballot (Budd, the Council of State, county and school
+  board members in staggered terms, city offices elected in 2025, judges):
+  research the current holder from the official roster (state, county, school
+  district, or town website).
+- Seats on the 2026 ballot: research the incoming holder from certified
+  results and load the new term starting on its swearing-in date. Official
+  rosters do not list members-elect.
+- Research order, one stage per wave: federal and statewide, General
+  Assembly, then county by county (county board, row offices such as sheriff,
+  clerk of superior court and register of deeds, judges, district attorney,
+  school board), then each county's towns (mayor and council).
+- Ward seats: a seat elected by one ward shows only for addresses inside that
+  ward. Before a body's ward seats can show, its ward polygons are loaded with
+  `manual:ward-boundaries:import`. A seat with a ward only as a residency rule
+  (elected by all the body's voters) shows for the whole body, as
+  `atLargeBoardSeats.ts` already decides for races. Until a body's wards are
+  loaded, its at-large seats and mayor still show and its ward seats do not.
 - Match every person to an existing candidate. Use 2026 winners, incumbent
   flags, and `current_office` only as hints. People without a profile go
   through the normal profile and records stages.
@@ -130,20 +148,27 @@ the outgoing holder to the newcomer on that day with no extra job.
   split view. The office list for the rail comes from navigation state; with
   no state it renders full-page. Names link to `CandidatePage`.
 
-## First release scope
+## First release scope (owner decision, 2026-11-29)
 
-U.S. Senate (both seats), U.S. House, the Council of State, and the NC General
-Assembly. All of these come from statewide official rosters or certified
-results and need no new local boundary work.
+Every level in NC: U.S. Senate (both seats), U.S. House, the Council of State,
+the NC General Assembly, and for all 100 counties the county board, county row
+offices, judges, district attorney, school board, and each town's mayor and
+council. Rough size: about 6,000 seats, almost all local.
 
-Release after Jan 3, 2027, when all first-release seats are on their new terms
-and the new U.S. House map is the serving map. This removes any need for an
-old-map/new-map switch or for researching outgoing members.
+Release after Jan 3, 2027, when the federal and legislative seats are on
+their new terms and the new U.S. House map is the serving map. This removes
+any need for an old-map/new-map switch or for researching outgoing members.
+County by county, local seats appear as their research lands; a county with
+no researched seats simply shows its federal and state officials.
+
+## Roster upkeep (owner decision)
+
+The owner checks the officeholder list by hand after handovers and when a
+vacancy or appointment is reported. Corrections go through the same roster
+stage, which updates `verified_at`.
 
 ## Out of scope (for now)
 
-- County, school board, city, and judicial seats (they need ward and seat
-  boundary checks).
 - Other states. The table and stage are state-neutral.
 - Mobile app, photos and record counts in the list, and past officeholders.
 - New kinds of records. The track record is whatever `candidate_records`
@@ -152,12 +177,13 @@ old-map/new-map switch or for researching outgoing members.
 ## PR steps
 
 1. Migration, roster payload contract, validator and writer, with tests.
-   Research and import the first-release seats, including incoming terms and
-   any verified vacancies.
 2. `officials` list in the ballot lookup response, plus the office-page `GET`
-   endpoint. Tests: a street address returns both senators, its House member
-   and its two legislators; a ZIP-only search returns only statewide offices;
-   an expired term is not returned; the ballot races are unchanged.
+   endpoint. Tests: a street address returns both senators, its House member,
+   its two legislators, and its county, school board and town seats; a ward
+   seat shows only inside its ward; a ward seat for a body with no loaded
+   ward polygons is not shown, while that body's at-large seats are; a
+   ZIP-only search returns only statewide offices; an expired term is not
+   returned; the ballot races are unchanged.
 3. "Current officials" section on `BallotPage` and the office page. Tests: the
    section shows under the empty-ballot notice when no elections are upcoming
    and below the races when some are; clicking an office opens its page with
@@ -166,11 +192,6 @@ old-map/new-map switch or for researching outgoing members.
    link renders full-page; searching another address leaves the saved address
    alone; a holder with no `candidate_elections` row (e.g. Budd) still opens
    on `CandidatePage`.
-
-## Open questions
-
-- First release: statewide only (recommended above), statewide plus a
-  Pamlico County pilot, or all levels at once?
-- Who rechecks the roster after the January handovers and any mid-term
-  vacancy or appointment, and how often? This must be decided before PR 1
-  merges.
+4. Research and import (data only, no code): federal and statewide, General
+   Assembly with incoming terms, then county by county with ward polygons
+   loaded where a body has ward seats. Pushed to prod in batches.
