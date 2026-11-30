@@ -38,7 +38,8 @@ done."
   are research leads only.
 - Many seats were not on the 2026 ballot: U.S. Senator Budd (2028), the
   Governor and the rest of the Council of State (2024), staggered county and
-  school boards, all city offices (NC cities voted in 2025), and many judges.
+  school boards, offices in most cities (most NC cities voted in 2025; some,
+  such as Raleigh, voted in 2026), and many judges.
 - Redistricting: NC voted on new U.S. House lines in 2026.
   `usHouse2026Redistricting.ts` swaps the Census geocoder's 119th-Congress
   district for the 120th (ballot) district. Migration
@@ -64,9 +65,12 @@ One row per person per seat per term:
 
 A row is current when `term_start <= now()` and either `term_end` is NULL or
 `term_end > now()`. The database stops two people from holding the same seat
-at overlapping times. Because a winner's row starts on their swearing-in date,
-the page switches from the outgoing holder to the newcomer on that day with no
-extra job.
+at overlapping times, treating each term as starting at `term_start` and
+ending just before `term_end`, so back-to-back terms do not overlap. When the
+writer adds a successor, it sets the outgoing holder's `term_end` to the
+successor's `term_start` in the same transaction. Because a winner's row
+starts on their swearing-in date, the page switches from the outgoing holder
+to the newcomer on that day with no extra job.
 
 ### 2. Filling the table: manual research only
 
