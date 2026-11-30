@@ -11,6 +11,7 @@ import {
   type BallotSummary,
 } from "@voteapp/api-client";
 import { ElectionList, splitViewEntry } from "../components/ElectionCard";
+import { CurrentOfficialsSection } from "../components/CurrentOfficialsSection";
 import { useSplitViewForward, useSplitViewShortcut } from "../lib/useSplitViewShortcut";
 import { CandidateSearchBox } from "../components/CandidateSearchBox";
 import { HowToVoteControl } from "../components/HowToVoteControl";
@@ -429,6 +430,9 @@ export function BallotPage() {
               sort={sort}
             />
           )}
+          {/* Who holds each office today: right under the empty notice, or
+              below the races. Hidden when the list is empty or missing. */}
+          <CurrentOfficialsSection officials={ballot.data.officials} backTo={listBackTo} />
         </>
       ) : null}
     </div>

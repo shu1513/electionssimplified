@@ -41,6 +41,7 @@ import {
   formatVotePowerLabel,
 } from "@voteapp/api-client";
 import { loadFromApi } from "../lib/loadFromApi";
+import { officeSummaryLines } from "../lib/officeSummaryLines";
 import { useHydrated } from "../lib/useHydrated";
 import { railOrder } from "../lib/railOrder";
 import { useAdvanceAfterPick, useAdvanceEnter } from "../lib/useAdvanceAfterPick";
@@ -116,16 +117,6 @@ const STICKY_PICK_MAX_CANDIDATES = 5;
 // The pill the owner asked for (2026-10-31), text color per band; the ⓘ
 // beside it is the control that opens the bubble.
 const VOTE_POWER_CHIP_CLASS = "inline-flex items-center rounded-full border border-line bg-white px-3 py-1 text-sm font-semibold";
-
-// The office summary is seeded (seedOffices.ts) as newline-separated
-// bullets, rendered as-is under the "About this office" heading. Blank lines
-// are dropped; nothing else is parsed — no hook, no label.
-function officeSummaryLines(summary: string): string[] {
-  return summary
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
-}
 
 // Server loader: the election subject arrives in the document HTML so
 // non-JS crawlers can read it. Anonymous by design — see loadFromApi.

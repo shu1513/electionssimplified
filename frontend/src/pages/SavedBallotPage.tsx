@@ -10,6 +10,7 @@ import {
   type AddressSavedNoticeData,
 } from "../components/SavedAddressForm";
 import { ElectionList, splitViewEntry } from "../components/ElectionCard";
+import { CurrentOfficialsSection } from "../components/CurrentOfficialsSection";
 import { useSplitViewForward, useSplitViewShortcut } from "../lib/useSplitViewShortcut";
 import { FullAddressExplanation } from "../components/FullAddressExplanation";
 import { CandidateSearchBox } from "../components/CandidateSearchBox";
@@ -441,6 +442,10 @@ export function SavedBallotPage() {
           sort={effectiveListSort ?? undefined}
         />
       )}
+
+      {/* Who holds each office today: right under the empty notice, or below
+          the races. Hidden when the list is empty or missing. */}
+      <CurrentOfficialsSection officials={data.officials} backTo={listBackTo} />
 
       <p className="mt-8 text-sm text-ink-soft">
         Moved?{" "}

@@ -429,6 +429,49 @@ describe("BallotPage", () => {
   });
 });
 
+describe("BallotPage current officials", () => {
+  const OFFICIALS = [
+    {
+      office_id: "o-ag",
+      office_name: "Attorney General",
+      district_id: "d-nc",
+      district_name: "North Carolina",
+      district_type: "statewide",
+      holders: [{ seat_label: "", candidate_id: "c-9", name: "Alex Rivera", party: "Democratic", vacancy: false }],
+    },
+  ];
+
+  it("shows the section right under the empty-ballot notice when there are no elections", async () => {
+    stubApiRoutes({
+      ...ANONYMOUS,
+      "/api/ballot": { body: { ...ballotSummary([]), officials: OFFICIALS } },
+    });
+    renderBallot("/ballot?d=d-1");
+
+    const notice = await screen.findByText(/No upcoming elections found for these districts yet/);
+    const heading = screen.getByRole("heading", { name: "Current officials" });
+    expect(notice.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Attorney General" })).toHaveAttribute(
+      "href",
+      "/offices/o-ag/districts/d-nc"
+    );
+    expect(screen.getByText("Alex Rivera", { exact: false })).toBeInTheDocument();
+  });
+
+  it("shows the section below the races when there are some", async () => {
+    stubApiRoutes({
+      ...ANONYMOUS,
+      "/api/ballot": { body: { ...ballotSummary([electionSummary()]), officials: OFFICIALS } },
+    });
+    renderBallot("/ballot?d=d-1");
+
+    const race = await screen.findByRole("heading", { level: 3, name: "Governor" });
+    const heading = screen.getByRole("heading", { name: "Current officials" });
+    expect(race.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Attorney General" })).toBeInTheDocument();
+  });
+});
+
 describe("BallotPage my_areas sort", () => {
   const HOUSING = { id: "a-1", slug: "housing_affordability", name: "Housing Affordability", description: null };
   const SAVED_HOUSING = {
