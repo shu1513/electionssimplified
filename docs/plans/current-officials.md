@@ -25,9 +25,17 @@ done."
   the office name, then the official's name and party. Most offices have one
   official. Offices with more than one (U.S. Senate, at-large boards) list
   each person under the same office name.
-- Each name links to the existing `CandidatePage`, which already shows the
-  summary and track record (`candidate_records`). Sources and check dates are
-  stored but not shown in the list.
+- Clicking an office opens an office page, the same way clicking a race opens
+  `ElectionPage`. It shows the office's existing 3-bullet description
+  (`offices.summary`, rendered like `officeSummaryLines` in `ElectionPage.tsx`),
+  then the current official(s). Each name links to the existing
+  `CandidatePage`, which already shows the summary and track record
+  (`candidate_records`).
+- On wide screens the office page uses the existing split view
+  (`docs/plans/split-detail-layout.md`): the office list stays as the left rail
+  and the selected office's details show on the right. Clicking another office
+  in the rail swaps the details. Narrow screens use the normal full-page flow.
+- Sources and check dates are stored but not shown.
 - A seat with a confirmed vacancy shows "Vacant". A seat we have not
   researched is not shown.
 - Reuse existing styles. No new colors, bands, or banners.
@@ -109,11 +117,19 @@ to the newcomer on that day with no extra job.
 - Returns the current terms joined with each candidate's name, party, and
   photo, plus the check time.
 
+`GET /api/offices/:officeId/districts/:districtId/officials` serves the office
+page: the office name and summary, plus the current official(s) for that
+seat. It takes only IDs, so the page URL is shareable and holds no address.
+
 ### 4. Frontend
 
 - `BallotPage` calls `POST /api/officials/lookup` with the same address it
   used for the ballot. It renders the "Current officials" section under the
-  empty-ballot notice, or below the races when there are any. Names link to
+  empty-ballot notice, or below the races when there are any. Each office
+  links to the office page.
+- New office page at `/offices/:officeId/districts/:districtId`. It reuses
+  the office-description bullets from `ElectionPage` and the existing
+  `DetailRail` split view, with the office list as the rail. Names link to
   `CandidatePage`.
 - If the lookup fails or returns no seats, the section is hidden and the
   ballot page works as it does today.
@@ -139,15 +155,19 @@ need no new local boundary work.
 1. Migration, roster payload contract, validator and writer, with tests.
    Research and import the first-release seats, including any verified
    vacancies.
-2. `POST /api/officials/lookup` with the serving-map choice and cache change.
+2. `POST /api/officials/lookup` with the serving-map choice and cache change,
+   plus the office-page `GET` endpoint.
    Tests: one address that moved CD3 → CD1, checked just before and at noon
    Eastern on Jan 3, 2027; one unchanged address; a ZIP-only search. The
    ballot lookup must keep working as before.
-3. "Current officials" section on `BallotPage`. Tests: it shows under the
-   empty-ballot notice when no elections are upcoming and below the races
-   when some are; both senators show; an off-cycle holder shows; searching
-   another address leaves the saved address alone; a failed lookup hides the
-   section; a profile with no researched records still renders.
+3. "Current officials" section on `BallotPage` and the office page. Tests:
+   the section shows under the empty-ballot notice when no elections are
+   upcoming and below the races when some are; both senators show; an
+   off-cycle holder shows; clicking an office opens its page with the
+   description and official(s); on wide screens the office list shows as the
+   rail and clicking another office swaps the details; searching another
+   address leaves the saved address alone; a failed lookup hides the section;
+   a profile with no researched records still renders.
 
 ## Open questions
 
