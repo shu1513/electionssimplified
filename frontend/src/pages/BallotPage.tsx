@@ -11,6 +11,7 @@ import {
   type BallotSummary,
 } from "@voteapp/api-client";
 import { ElectionList, splitViewEntry } from "../components/ElectionCard";
+import { CurrentOfficialsSection } from "../components/CurrentOfficialsSection";
 import { useSplitViewForward, useSplitViewShortcut } from "../lib/useSplitViewShortcut";
 import { CandidateSearchBox } from "../components/CandidateSearchBox";
 import { HowToVoteControl } from "../components/HowToVoteControl";
@@ -245,9 +246,14 @@ export function BallotPage() {
   // effect above records the ballot's districts only once me reads null,
   // and the election page's pick controls are gated on those districts —
   // forwarding first would unmount this page with them unsaved.
+  // Never when the ballot carries current officials (owner): that list
+  // lives only on this page, below the races, and a visitor forwarded past
+  // it would not know it exists. The list shows instead, and a card click
+  // opens the split view as usual.
+  const hasOfficials = (ballot.data?.officials?.length ?? 0) > 0;
   const skippingList = useSplitViewForward(
     shortcut,
-    ballot.isSuccess && !awaitingSavedAreas && me !== undefined
+    ballot.isSuccess && !awaitingSavedAreas && me !== undefined && !hasOfficials
       ? splitViewEntry({
           elections: visibleElections,
           contestsPool: filtersView.filteredElections,
@@ -429,6 +435,9 @@ export function BallotPage() {
               sort={sort}
             />
           )}
+          {/* Who holds each office today: right under the empty notice, or
+              below the races. Hidden when the list is empty or missing. */}
+          <CurrentOfficialsSection officials={ballot.data.officials} backTo={listBackTo} />
         </>
       ) : null}
     </div>

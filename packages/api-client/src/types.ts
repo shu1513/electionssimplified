@@ -257,10 +257,47 @@ export type ElectionPreview = {
   measure: ElectionPreviewMeasure | null;
 };
 
+// Mirrors CurrentOfficialHolder (backend currentOfficials.ts): one person
+// holding a seat today, or a confirmed vacancy (vacancy true, no candidate).
+export type CurrentOfficialHolder = {
+  seat_label: string;
+  /** null on a vacancy. */
+  candidate_id: string | null;
+  name: string | null;
+  party: string | null;
+  vacancy: boolean;
+};
+
+// Mirrors CurrentOfficialsEntry (backend currentOfficials.ts): one office in
+// one district with its current holder(s). Lists arrive in ballot order.
+export type CurrentOfficialEntry = {
+  office_id: string;
+  office_name: string;
+  district_id: string;
+  district_name: string;
+  district_type: string;
+  holders: CurrentOfficialHolder[];
+};
+
+// GET /api/offices/:officeId/districts/:districtId/officials — the office
+// page. holders is empty when the pair exists but has no current term.
+export type OfficeOfficials = {
+  office_id: string;
+  office_name: string;
+  office_summary: string;
+  district_id: string;
+  district_name: string;
+  holders: CurrentOfficialHolder[];
+};
+
 export type BallotSummary = {
   district_ids: string[];
   districts: BallotDistrict[];
   elections: ElectionSummary[];
+  /** Who holds each office for these districts today, in ballot order.
+   * Optional: older cached responses and a not-yet-redeployed backend omit
+   * it — treat undefined as "none". */
+  officials?: CurrentOfficialEntry[];
 };
 
 // Mirrors StateVotingResources (backend api/stateVotingResources.ts): the

@@ -17,6 +17,9 @@ export default [
     route("draft", "pages/DraftPage.tsx"),
     route("elections/:electionId", "pages/ElectionPage.tsx"),
     route("candidates/:candidateId", "pages/CandidatePage.tsx"),
+    // Who holds one office in one district today, opened from the ballot
+    // pages' "Current officials" list (docs/plans/current-officials.md).
+    route("offices/:officeId/districts/:districtId", "pages/OfficePage.tsx"),
     // Browse catalog: the crawlable path state → district → race → candidate
     // (docs: the detail pages link only their neighbours). Edge-cached:
     // keep infra/cloudflare/router-worker.js's allowlist in step.

@@ -429,6 +429,49 @@ describe("BallotPage", () => {
   });
 });
 
+describe("BallotPage current officials", () => {
+  const OFFICIALS = [
+    {
+      office_id: "o-ag",
+      office_name: "Attorney General",
+      district_id: "d-nc",
+      district_name: "North Carolina",
+      district_type: "statewide",
+      holders: [{ seat_label: "", candidate_id: "c-9", name: "Alex Rivera", party: "Democratic", vacancy: false }],
+    },
+  ];
+
+  it("shows the section right under the empty-ballot notice when there are no elections", async () => {
+    stubApiRoutes({
+      ...ANONYMOUS,
+      "/api/ballot": { body: { ...ballotSummary([]), officials: OFFICIALS } },
+    });
+    renderBallot("/ballot?d=d-1");
+
+    const notice = await screen.findByText(/No upcoming elections found for these districts yet/);
+    const heading = screen.getByRole("heading", { name: "Current officials" });
+    expect(notice.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Attorney General" })).toHaveAttribute(
+      "href",
+      "/offices/o-ag/districts/d-nc"
+    );
+    expect(screen.getByText("Alex Rivera", { exact: false })).toBeInTheDocument();
+  });
+
+  it("shows the section below the races when there are some", async () => {
+    stubApiRoutes({
+      ...ANONYMOUS,
+      "/api/ballot": { body: { ...ballotSummary([electionSummary()]), officials: OFFICIALS } },
+    });
+    renderBallot("/ballot?d=d-1");
+
+    const race = await screen.findByRole("heading", { level: 3, name: "Governor" });
+    const heading = screen.getByRole("heading", { name: "Current officials" });
+    expect(race.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Attorney General" })).toBeInTheDocument();
+  });
+});
+
 describe("BallotPage my_areas sort", () => {
   const HOUSING = { id: "a-1", slug: "housing_affordability", name: "Housing Affordability", description: null };
   const SAVED_HOUSING = {
@@ -766,6 +809,42 @@ describe("BallotPage wide-screen shortcut", () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/elections/e-1"));
     expect(readBallotDraft().district_ids).toEqual(["d-1"]);
+    clearBallotDraft();
+  });
+
+  it("keeps the list when the ballot carries current officials, so they stay reachable", async () => {
+    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
+    clearBallotDraft();
+    stubApiRoutes({
+      ...ANONYMOUS,
+      "/api/ballot": {
+        body: {
+          ...TWO_RACES,
+          officials: [
+            {
+              office_id: "o-ag",
+              office_name: "Attorney General",
+              district_id: "d-nc",
+              district_name: "North Carolina",
+              district_type: "statewide",
+              holders: [
+                { seat_label: "", candidate_id: "c-9", name: "Alex Rivera", party: "Democratic", vacancy: false },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const { router } = renderBallot("/ballot?d=d-1");
+
+    // The same two races forward without officials (the tests above); with
+    // them the list stays, the section below the races.
+    expect(await screen.findByRole("heading", { name: "Current officials" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Elections on November 3, 2026" })).toBeInTheDocument();
+    // Identity has settled once the guest draft has the districts — the last
+    // thing the forward waits for, so it would have fired by now.
+    await waitFor(() => expect(readBallotDraft().district_ids).toEqual(["d-1"]));
+    expect(router.state.location.pathname).toBe("/ballot");
     clearBallotDraft();
   });
 

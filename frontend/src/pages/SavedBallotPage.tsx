@@ -10,6 +10,7 @@ import {
   type AddressSavedNoticeData,
 } from "../components/SavedAddressForm";
 import { ElectionList, splitViewEntry } from "../components/ElectionCard";
+import { CurrentOfficialsSection } from "../components/CurrentOfficialsSection";
 import { useSplitViewForward, useSplitViewShortcut } from "../lib/useSplitViewShortcut";
 import { FullAddressExplanation } from "../components/FullAddressExplanation";
 import { CandidateSearchBox } from "../components/CandidateSearchBox";
@@ -251,9 +252,13 @@ export function SavedBallotPage() {
     fetchSort !== null || !ballotPreferencesQuery.isLoading || ballotPreferencesQuery.errorUpdateCount > 0;
   // The forward itself: the first displayed race, carrying the snapshot its
   // card would have delivered.
+  // Never when the ballot carries current officials (owner): that list
+  // lives only on this page, below the races, and a visitor forwarded past
+  // it would not know it exists. Same rule as the public ballot page.
+  const hasOfficials = (ballot.data?.officials?.length ?? 0) > 0;
   const skippingList = useSplitViewForward(
     shortcut,
-    ballot.isSuccess && sortSettled
+    ballot.isSuccess && sortSettled && !hasOfficials
       ? splitViewEntry({
           elections: filtersView.visibleElections,
           contestsPool: filtersView.filteredElections,
@@ -441,6 +446,10 @@ export function SavedBallotPage() {
           sort={effectiveListSort ?? undefined}
         />
       )}
+
+      {/* Who holds each office today: right under the empty notice, or below
+          the races. Hidden when the list is empty or missing. */}
+      <CurrentOfficialsSection officials={data.officials} backTo={listBackTo} />
 
       <p className="mt-8 text-sm text-ink-soft">
         Moved?{" "}
