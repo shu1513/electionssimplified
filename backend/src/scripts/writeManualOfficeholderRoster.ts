@@ -16,7 +16,10 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 //
 // Seats are applied in payload order. For each one:
 //   - same seat, same term_start, same holder already stored: refresh
-//     term_end, source_url and verified_at (safe to re-run);
+//     term_end, source_url and verified_at (safe to re-run). If the payload
+//     also lists a later term for the seat that starts inside this one, the
+//     refreshed term ends where that one starts, as it did after the first
+//     run;
 //   - otherwise, a stored term that started earlier and is still running at
 //     the new term_start is closed at that instant, and the new term is
 //     inserted;
@@ -39,6 +42,7 @@ export type OfficeholderRosterChange = {
   seat_label: string;
   candidate_id: string | null;
   term_start: string;
+  // The term_end stored for this row; see termEndBeforePayloadSuccessor.
   term_end: string;
   // The outgoing term this insert closed at term_start, if any.
   closed: { candidate_id: string | null; term_start: string } | null;
@@ -227,22 +231,51 @@ async function lockSeatTerms(client: PoolClient, seat: OfficeholderRosterSeat): 
   return result.rows;
 }
 
+// The term_end to keep on a stored row when its payload entry runs again.
+// When the payload also lists a later term for the same seat that starts
+// inside this one (a holder's full term plus a mid-term successor), the first
+// run closed this row at the successor's term_start. A re-run must keep that
+// close instead of stretching the row back over the successor.
+function termEndBeforePayloadSuccessor(
+  seat: OfficeholderRosterSeat,
+  seats: readonly OfficeholderRosterSeat[]
+): string {
+  const start = Date.parse(seat.term_start);
+  let termEnd = seat.term_end;
+  for (const other of seats) {
+    if (
+      other.office_id === seat.office_id &&
+      other.district_id === seat.district_id &&
+      other.seat_label === seat.seat_label &&
+      Date.parse(other.term_start) > start &&
+      Date.parse(other.term_start) < Date.parse(termEnd)
+    ) {
+      termEnd = other.term_start;
+    }
+  }
+  return termEnd;
+}
+
 async function applySeat(input: {
   client: PoolClient;
   seat: OfficeholderRosterSeat;
   label: string;
+  // The whole payload, to find later terms for the same seat.
+  seats: readonly OfficeholderRosterSeat[];
   // The seat's terms as of this point in the payload; kept in step with what
   // this run wrote (or, in a dry run, would have written).
   terms: SeatTermRow[];
   write: boolean;
 }): Promise<OfficeholderRosterChange> {
-  const { client, seat, label, terms, write } = input;
+  const { client, seat, label, seats, terms, write } = input;
   const start = Date.parse(seat.term_start);
-  const end = Date.parse(seat.term_end);
 
   const same = terms.find(
     (term) => Date.parse(term.term_start) === start && term.candidate_id === seat.candidate_id
   );
+  const termEnd = same ? termEndBeforePayloadSuccessor(seat, seats) : seat.term_end;
+  const end = Date.parse(termEnd);
+
   const outgoing = same
     ? undefined
     : terms.find((term) => Date.parse(term.term_start) < start && Date.parse(term.term_end) > start);
@@ -268,7 +301,7 @@ async function applySeat(input: {
     seat_label: seat.seat_label,
     candidate_id: seat.candidate_id,
     term_start: seat.term_start,
-    term_end: seat.term_end,
+    term_end: termEnd,
   };
 
   if (same) {
@@ -283,10 +316,10 @@ async function applySeat(input: {
             updated_at = now()
           WHERE id = $1::uuid
         `,
-        [same.id, seat.term_end, seat.source_url, seat.verified_at]
+        [same.id, termEnd, seat.source_url, seat.verified_at]
       );
     }
-    same.term_end = seat.term_end;
+    same.term_end = termEnd;
     return { ...change, action: "update", closed: null };
   }
 
@@ -366,7 +399,7 @@ export async function runManualOfficeholderRosterWrite(input: {
         terms = await lockSeatTerms(client, seat);
         termsBySeat.set(seatKey, terms);
       }
-      changes.push(await applySeat({ client, seat, label: `seats[${index}]`, terms, write }));
+      changes.push(await applySeat({ client, seat, label: `seats[${index}]`, seats, terms, write }));
     }
 
     // A dry run sent no writes; the rollback only releases the row locks.

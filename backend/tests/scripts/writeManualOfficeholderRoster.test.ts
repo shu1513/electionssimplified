@@ -181,6 +181,84 @@ describe("runManualOfficeholderRosterWrite", () => {
     expect(writes[0]?.values).toEqual([EXISTING_TERM_ID, TERM_END, SOURCE_URL, "2027-01-05T05:00:00.000Z"]);
   });
 
+  it("runs a payload with a full term and its mid-term successor twice with the same outcome", async () => {
+    const successorStart = "2028-01-03T17:00:00.000Z";
+    const fullTermEnd = "2031-01-03T17:00:00.000Z";
+    const rawPayload = {
+      seats: [
+        seat({ term_end: "2031-01-03T12:00:00-05:00" }),
+        seat({
+          candidate_id: OTHER_CANDIDATE_ID,
+          term_start: "2028-01-03T12:00:00-05:00",
+          term_end: "2031-01-03T12:00:00-05:00",
+        }),
+      ],
+    };
+    const candidates = [candidate(), candidate({ id: OTHER_CANDIDATE_ID })];
+
+    // First run: the full term goes in, then the successor closes it.
+    const first = fakeDatabase({ candidates });
+    const firstResult = await runManualOfficeholderRosterWrite({ options: options(), rawPayload, pool: first.pool });
+
+    expect(firstResult).toMatchObject({ written: true, inserted: 2, updated: 0, closed: 1 });
+    const firstWrites = first.writes();
+    expect(firstWrites).toHaveLength(3);
+    expect(firstWrites[0]?.text).toMatch(INSERT_TERM);
+    expect(firstWrites[0]?.values.slice(0, 6)).toEqual([
+      CANDIDATE_ID,
+      OFFICE_ID,
+      DISTRICT_ID,
+      "",
+      TERM_START,
+      fullTermEnd,
+    ]);
+    expect(firstWrites[1]?.text).toMatch(UPDATE_TERM);
+    expect(firstWrites[1]?.values).toEqual([NEW_TERM_ID, successorStart]);
+    expect(firstWrites[2]?.text).toMatch(INSERT_TERM);
+    expect(firstWrites[2]?.values.slice(0, 6)).toEqual([
+      OTHER_CANDIDATE_ID,
+      OFFICE_ID,
+      DISTRICT_ID,
+      "",
+      successorStart,
+      fullTermEnd,
+    ]);
+
+    // Second run, against what the first run stored: the first holder's row
+    // keeps ending at the successor's start instead of being stretched back.
+    const second = fakeDatabase({
+      candidates,
+      terms: [
+        term({ term_end: successorStart }),
+        term({
+          id: NEW_TERM_ID,
+          candidate_id: OTHER_CANDIDATE_ID,
+          term_start: successorStart,
+          term_end: fullTermEnd,
+        }),
+      ],
+    });
+    const secondResult = await runManualOfficeholderRosterWrite({ options: options(), rawPayload, pool: second.pool });
+
+    expect(secondResult).toMatchObject({
+      written: true,
+      inserted: 0,
+      updated: 2,
+      closed: 0,
+      changes: [
+        { action: "update", candidate_id: CANDIDATE_ID, term_end: successorStart },
+        { action: "update", candidate_id: OTHER_CANDIDATE_ID, term_end: fullTermEnd },
+      ],
+    });
+    const secondWrites = second.writes();
+    expect(secondWrites).toHaveLength(2);
+    expect(secondWrites[0]?.text).toMatch(UPDATE_TERM);
+    expect(secondWrites[0]?.values).toEqual([EXISTING_TERM_ID, successorStart, SOURCE_URL, null]);
+    expect(secondWrites[1]?.text).toMatch(UPDATE_TERM);
+    expect(secondWrites[1]?.values).toEqual([NEW_TERM_ID, fullTermEnd, SOURCE_URL, null]);
+    expect(second.sent("COMMIT")).toBe(true);
+  });
+
   it("closes the outgoing term at the successor's term_start, then inserts the successor", async () => {
     const db = fakeDatabase({
       terms: [term({ candidate_id: OTHER_CANDIDATE_ID, term_start: "2025-01-03T17:00:00.000Z" })],
