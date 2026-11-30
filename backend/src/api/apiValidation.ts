@@ -53,6 +53,11 @@ export const CANDIDATE_DETAIL_PATH_PREFIX = "/api/candidates/";
 // before isCandidateDetailPath (whose UUID parse would reject "search").
 export const CANDIDATE_SEARCH_PATH = "/api/candidates/search";
 export const ELECTION_DETAIL_PATH_PREFIX = "/api/elections/";
+// Office page (docs/plans/current-officials.md): the current official(s) of
+// one office in one district, at
+// /api/offices/:office_id/districts/:district_id/officials. IDs only, so the
+// URL holds no address.
+export const OFFICE_OFFICIALS_PATH_PREFIX = "/api/offices/";
 // Session-holder identity (email, first_name, email_verified). Not gated on
 // email verification: the frontend needs it to render the unverified state.
 export const ME_PATH = "/api/me";
@@ -1572,4 +1577,28 @@ export function parseElectionId(url: URL): string {
     throw new RequestValidationError(`Election detail path contains invalid UUID: ${electionId}`);
   }
   return electionId;
+}
+
+export function isOfficeOfficialsPath(pathname: string): boolean {
+  return pathname.startsWith(OFFICE_OFFICIALS_PATH_PREFIX);
+}
+
+const OFFICE_OFFICIALS_PATH_PATTERN = /^\/api\/offices\/([^/]+)\/districts\/([^/]+)\/officials$/;
+
+export function parseOfficeOfficialsPath(url: URL): { officeId: string; districtId: string } {
+  const match = OFFICE_OFFICIALS_PATH_PATTERN.exec(url.pathname);
+  if (!match) {
+    throw new RequestValidationError(
+      "Office officials path must be /api/offices/:office_id/districts/:district_id/officials"
+    );
+  }
+  const officeId = match[1].trim();
+  const districtId = match[2].trim();
+  if (!isUuid(officeId)) {
+    throw new RequestValidationError(`Office officials path contains invalid office UUID: ${officeId}`);
+  }
+  if (!isUuid(districtId)) {
+    throw new RequestValidationError(`Office officials path contains invalid district UUID: ${districtId}`);
+  }
+  return { officeId, districtId };
 }

@@ -7,6 +7,7 @@
 // Pure functions over the response shapes; the API server applies them to
 // demo requests only, so a normal response never passes through here.
 import type { BallotLookupElection, BallotSummaryResult } from "../pipeline/address/ballotLookup.js";
+import type { OfficeOfficialsResult } from "../pipeline/address/currentOfficials.js";
 import type { CandidateDetailResult } from "../pipeline/candidates/candidateDetailReader.js";
 import type { UserElectionChoice } from "../pipeline/users/userElectionChoices.js";
 import { DEMO_TODAY_ISO } from "../utils/usLocalDate.js";
@@ -34,6 +35,10 @@ function knownOnDemoDate(record: { event_date: string }): boolean {
 export function toDemoBallotSummary<Result extends BallotSummaryResult>(result: Result): Result {
   return {
     ...result,
+    // Current officials are read on the real clock, and terms that started
+    // after the demo date name the winners of the election the demo shows as
+    // upcoming. The demo shows no officials.
+    officials: [],
     elections: result.elections.map((election) => {
       if (!isUndecided(election.election_date)) {
         return election;
@@ -49,6 +54,12 @@ export function toDemoBallotSummary<Result extends BallotSummaryResult>(result: 
       };
     }),
   };
+}
+
+// The office page: the office and its description stay, the holders go, for
+// the same reason toDemoBallotSummary returns no officials.
+export function toDemoOfficeOfficials(result: OfficeOfficialsResult): OfficeOfficialsResult {
+  return { ...result, holders: [] };
 }
 
 export function toDemoElectionDetail(election: BallotLookupElection): BallotLookupElection {

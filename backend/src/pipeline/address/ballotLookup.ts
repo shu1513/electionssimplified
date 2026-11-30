@@ -102,6 +102,7 @@ import { loadSanJoseCandidateFinanceSummariesByCandidateElection } from "../sanJ
 import { loadSouthCarolinaCandidateFinanceSummariesByCandidateElection } from "../southCarolinaFinance/southCarolinaBallotLookupFinanceLoader.js";
 
 import { isOutsideAppellateElectorate } from "./appellateRetentionElectorate.js";
+import { lookupCurrentOfficialsByDistrictIds, type CurrentOfficialsEntry } from "./currentOfficials.js";
 import {
   electionYear,
   candidateElectionKey,
@@ -419,6 +420,9 @@ export type BallotSummaryResult = {
   district_ids: string[];
   districts: BallotLookupDistrict[];
   elections: BallotLookupElectionSummary[];
+  // Who holds each office in these districts today (currentOfficials.ts).
+  // Does not depend on any election being upcoming.
+  officials: CurrentOfficialsEntry[];
 };
 
 // Whether a seat on a reviewed ward row may still not be the reader's: the
@@ -1739,6 +1743,27 @@ async function loadFullElectionDetails(
   }));
 }
 
+// Current officials for the resolved districts. A ward the address only
+// touches on a line shared with a sibling ward (both resolved) is left out:
+// a ward seat shows only for addresses inside that ward, and here the
+// resolver cannot say which ward that is. Same check the ballot uses to flag
+// such a seat (localAreaAmbiguityByDistrict).
+async function loadCurrentOfficials(
+  db: Queryable,
+  districtIds: readonly string[],
+  districtRows: readonly DistrictRow[]
+): Promise<CurrentOfficialsEntry[]> {
+  const localAreaAmbiguous = localAreaAmbiguityByDistrict(districtRows);
+  // Lowercased: a request may spell a UUID in uppercase; the rows do not.
+  const ambiguousWardIds = new Set(
+    districtRows.filter((row) => localAreaAmbiguous(row)).map((row) => row.id.toLowerCase())
+  );
+  return lookupCurrentOfficialsByDistrictIds(
+    db,
+    districtIds.filter((id) => !ambiguousWardIds.has(id.toLowerCase()))
+  );
+}
+
 export async function lookupBallotSummariesByDistrictIds(
   db: Queryable,
   districtIds: readonly string[],
@@ -1750,7 +1775,7 @@ export async function lookupBallotSummariesByDistrictIds(
 ): Promise<BallotSummaryResult> {
   const ids = normalizeIds(districtIds);
   if (ids.length === 0) {
-    return { district_ids: [], districts: [], elections: [] };
+    return { district_ids: [], districts: [], elections: [], officials: [] };
   }
 
   const districtResult = await db.query<DistrictRow>(
@@ -1856,6 +1881,8 @@ export async function lookupBallotSummariesByDistrictIds(
       district_ids: ids,
       districts: districtResult.rows.map(toDistrict),
       elections: [],
+      // No upcoming election is when the officials list matters most.
+      officials: await loadCurrentOfficials(db, ids, districtResult.rows),
     };
   }
 
@@ -1999,6 +2026,10 @@ export async function lookupBallotSummariesByDistrictIds(
   // test mocks keep their slots (same convention as the loaders above).
   const currentRatingByElection = await loadCurrentCompetitivenessByElection(db, electionResult.rows);
 
+  // Current officials load after every pre-existing query so ordered test
+  // mocks keep their slots (same convention as the loaders above).
+  const officials = await loadCurrentOfficials(db, ids, districtResult.rows);
+
   const localAreaAmbiguous = localAreaAmbiguityByDistrict(districtResult.rows);
   const elections: BallotLookupElectionSummary[] = electionResult.rows.map((row) => {
     const currentResultOutcome = resultOutcomeByElection.get(row.election_id) ?? null;
@@ -2099,6 +2130,7 @@ export async function lookupBallotSummariesByDistrictIds(
     district_ids: ids,
     districts: districtResult.rows.map(toDistrict),
     elections,
+    officials,
   };
 }
 

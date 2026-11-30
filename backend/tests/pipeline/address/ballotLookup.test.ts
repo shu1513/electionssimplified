@@ -58,6 +58,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
       district_ids: [],
       districts: [],
       elections: [],
+      officials: [],
     });
     expect(db.query).not.toHaveBeenCalled();
   });
@@ -66,7 +67,8 @@ describe("lookupBallotSummariesByDistrictIds", () => {
     const districtId = "11111111-1111-4111-8111-111111111111";
     const query = vi.fn(async () => ({ rows: [] }));
     await lookupBallotSummariesByDistrictIds({ query }, [districtId], { electionDate: "2026-11-03" });
-    expect(query).toHaveBeenCalledTimes(2);
+    // Districts, elections, then the trailing current-officials lookup.
+    expect(query).toHaveBeenCalledTimes(3);
     expect(query.mock.calls[1]?.[0]).toContain("AND e.election_date = $2::date");
     expect(query.mock.calls[1]?.[0]).not.toContain("Pacific/Honolulu");
     expect(query.mock.calls[1]?.[1]).toEqual([[districtId], "2026-11-03"]);
@@ -184,6 +186,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
 
     expect(result).toEqual({
       district_ids: [districtId],
+      officials: [],
       districts: [
         {
           id: districtId,
@@ -313,7 +316,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
       ]),
     });
     expect(result.elections).toHaveLength(2);
-    expect(query).toHaveBeenCalledTimes(9);
+    expect(query).toHaveBeenCalledTimes(10);
     expect(query.mock.calls[0]?.[1]).toEqual([[districtId]]);
     // Ballot summaries hide finished elections after the results-visibility
     // window; the boundary must be the last US local date (Honolulu), not
@@ -461,7 +464,8 @@ describe("lookupBallotSummariesByDistrictIds", () => {
 
     const result = await lookupBallotSummariesByDistrictIds({ query }, [districtId], { includePreview: true });
 
-    expect(query).toHaveBeenCalledTimes(9);
+    // One more than before: the trailing current-officials lookup.
+    expect(query).toHaveBeenCalledTimes(10);
     // The preview candidate query must NOT exclude withdrawn candidacies —
     // a late withdrawal can still be printed on the paper ballot.
     expect(query.mock.calls[6]?.[0]).not.toContain("withdrawn");
@@ -664,7 +668,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
         factors: ["missing_representation_data", "medium_decisiveness"],
       },
     });
-    expect(query).toHaveBeenCalledTimes(8);
+    expect(query).toHaveBeenCalledTimes(9);
     expect(fetch).not.toHaveBeenCalled();
     expect(query.mock.calls[6]?.[0]).toContain("public.historical_contest_margins");
     expect(JSON.parse(query.mock.calls[6]?.[1]?.[0] as string)).toEqual([
@@ -836,7 +840,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
         ],
       },
     });
-    expect(query).toHaveBeenCalledTimes(8);
+    expect(query).toHaveBeenCalledTimes(9);
     expect(JSON.parse(query.mock.calls[6]?.[1]?.[0] as string)).toEqual([
       {
         lookup_id: sheriffElectionId,
@@ -1063,7 +1067,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
       },
       historical_competitiveness: null,
     });
-    expect(query).toHaveBeenCalledTimes(7);
+    expect(query).toHaveBeenCalledTimes(8);
     expect(query.mock.calls.map((call) => call[0]).join("\n")).not.toContain("historical_contest_margins");
   });
 
@@ -1197,7 +1201,7 @@ describe("lookupBallotSummariesByDistrictIds", () => {
         factors: ["high_representation", "uncontested_race"],
       },
     });
-    expect(query).toHaveBeenCalledTimes(8);
+    expect(query).toHaveBeenCalledTimes(9);
     expect(fetch).not.toHaveBeenCalled();
     expect(JSON.parse(query.mock.calls[6]?.[1]?.[0] as string)).toEqual([
       {
@@ -1418,7 +1422,7 @@ describe("candidate_roster_status wiring", () => {
     });
     expect(measureSummary?.candidate_roster_status).toBeNull();
 
-    expect(query).toHaveBeenCalledTimes(8);
+    expect(query).toHaveBeenCalledTimes(9);
     const rosterStatusCall = query.mock.calls[6];
     expect(rosterStatusCall?.[0]).toContain("candidate_roster:");
     expect(rosterStatusCall?.[0]).toContain("manual_research_deferrals");
