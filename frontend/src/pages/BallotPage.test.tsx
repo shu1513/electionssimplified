@@ -812,6 +812,42 @@ describe("BallotPage wide-screen shortcut", () => {
     clearBallotDraft();
   });
 
+  it("keeps the list when the ballot carries current officials, so they stay reachable", async () => {
+    vi.stubGlobal("matchMedia", vi.fn().mockReturnValue({ matches: true }));
+    clearBallotDraft();
+    stubApiRoutes({
+      ...ANONYMOUS,
+      "/api/ballot": {
+        body: {
+          ...TWO_RACES,
+          officials: [
+            {
+              office_id: "o-ag",
+              office_name: "Attorney General",
+              district_id: "d-nc",
+              district_name: "North Carolina",
+              district_type: "statewide",
+              holders: [
+                { seat_label: "", candidate_id: "c-9", name: "Alex Rivera", party: "Democratic", vacancy: false },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const { router } = renderBallot("/ballot?d=d-1");
+
+    // The same two races forward without officials (the tests above); with
+    // them the list stays, the section below the races.
+    expect(await screen.findByRole("heading", { name: "Current officials" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Elections on November 3, 2026" })).toBeInTheDocument();
+    // Identity has settled once the guest draft has the districts — the last
+    // thing the forward waits for, so it would have fired by now.
+    await waitFor(() => expect(readBallotDraft().district_ids).toEqual(["d-1"]));
+    expect(router.state.location.pathname).toBe("/ballot");
+    clearBallotDraft();
+  });
+
   it("keeps the list below the rail breakpoint", async () => {
     stubApiRoutes({ ...ANONYMOUS, "/api/ballot": { body: TWO_RACES } });
     const { router } = renderBallot("/ballot?d=d-1");

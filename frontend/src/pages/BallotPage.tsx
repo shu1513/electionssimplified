@@ -246,9 +246,14 @@ export function BallotPage() {
   // effect above records the ballot's districts only once me reads null,
   // and the election page's pick controls are gated on those districts —
   // forwarding first would unmount this page with them unsaved.
+  // Never when the ballot carries current officials (owner): that list
+  // lives only on this page, below the races, and a visitor forwarded past
+  // it would not know it exists. The list shows instead, and a card click
+  // opens the split view as usual.
+  const hasOfficials = (ballot.data?.officials?.length ?? 0) > 0;
   const skippingList = useSplitViewForward(
     shortcut,
-    ballot.isSuccess && !awaitingSavedAreas && me !== undefined
+    ballot.isSuccess && !awaitingSavedAreas && me !== undefined && !hasOfficials
       ? splitViewEntry({
           elections: visibleElections,
           contestsPool: filtersView.filteredElections,
