@@ -58,6 +58,7 @@ import {
   lookupCandidateElectionFinanceSummaryById,
   lookupElectionDetailById,
 } from "../pipeline/address/ballotLookup.js";
+import { lookupOfficeOfficials } from "../pipeline/address/currentOfficials.js";
 // [ballot-personalized-ordering]
 import { applyBallotElectionOrdering } from "../pipeline/address/ballotElectionOrdering.js";
 import { resolveAddressToDistricts } from "../pipeline/address/addressResolverService.js";
@@ -819,6 +820,7 @@ async function main(): Promise<void> {
     lookupElectionDetail: (electionId) => lookupElectionDetailById(pool, electionId),
     lookupCandidateElectionFinance: (electionId, candidateId) =>
       lookupCandidateElectionFinanceSummaryById(pool, electionId, candidateId),
+    lookupOfficeOfficials: (officeId, districtId) => lookupOfficeOfficials(pool, officeId, districtId),
     checkDatabaseHealth: createApiDbPoolHealthCheck(pool),
     listResearchAreas: () => listSelectableResearchAreas(pool),
     getStateVotingResources: (stateAbbreviation) => getStateVotingResources(pool, stateAbbreviation),

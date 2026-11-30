@@ -1,4 +1,5 @@
 import type { BallotLookupElection, CandidateElectionFinanceResult } from "../pipeline/address/ballotLookup.js";
+import type { OfficeOfficialsResult } from "../pipeline/address/currentOfficials.js";
 // [ballot-personalized-ordering] see ballotElectionOrdering.ts for removal notes
 import type {
   BallotSummaryOptions,
@@ -133,6 +134,10 @@ export type AddressApiServerOptions = {
    * one candidate's finance summary without the full election payload.
    * null = election or candidate/election pairing not found (404). */
   lookupCandidateElectionFinance?: (electionId: string, candidateId: string) => Promise<CandidateElectionFinanceResult | null>;
+  /** GET /api/offices/:office_id/districts/:district_id/officials — the
+   * office page: office name and summary plus the current official(s).
+   * null = office or district not found (404). */
+  lookupOfficeOfficials?: (officeId: string, districtId: string) => Promise<OfficeOfficialsResult | null>;
   /** POST /api/chatbot/ask — retrieval-only "Ask" pipeline
    * (docs/plans/chatbot-rag.md). Wired only when CHATBOT_ENABLED; the
    * endpoint 404s when absent so the kill switch fully hides the feature.

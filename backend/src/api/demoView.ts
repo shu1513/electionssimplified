@@ -34,6 +34,10 @@ function knownOnDemoDate(record: { event_date: string }): boolean {
 export function toDemoBallotSummary<Result extends BallotSummaryResult>(result: Result): Result {
   return {
     ...result,
+    // Current officials are read on the real clock, and terms that started
+    // after the demo date name the winners of the election the demo shows as
+    // upcoming. The demo shows no officials.
+    officials: [],
     elections: result.elections.map((election) => {
       if (!isUndecided(election.election_date)) {
         return election;

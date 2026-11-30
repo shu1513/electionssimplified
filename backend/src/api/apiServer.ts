@@ -55,6 +55,7 @@ import {
   isCandidateDetailPath,
   isCandidateElectionFinancePath,
   isElectionDetailPath,
+  isOfficeOfficialsPath,
   MAX_ADDRESS_REQUEST_BODY_BYTES,
   EMAIL_UNSUBSCRIBE_PATH,
   ME_ADDRESS_PATH,
@@ -110,6 +111,7 @@ import {
   parseCandidateSearchQuery,
   parseDistrictIds,
   parseElectionId,
+  parseOfficeOfficialsPath,
   parseInitializeUserDistrictsBodyValue,
   parseResearchAreaPreferencesBodyValue,
   parseStateResourcesState,
@@ -228,6 +230,7 @@ function isKnownApiPath(pathname: string): boolean {
     pathname === BROWSE_STATES_PATH ||
     isBrowseStatePath(pathname) ||
     isBrowseDistrictPath(pathname) ||
+    isOfficeOfficialsPath(pathname) ||
     pathname === SITE_SITEMAP_PATH ||
     // Listed explicitly even though the loose candidate-detail prefix also
     // matches it today: recognition of the search route must not depend on
@@ -2499,6 +2502,42 @@ async function dispatchApiRequest(
 
     const payload = parseResearchAreaPreferencesBodyValue(request.body);
     const result = await options.replaceAuthenticatedResearchAreaPreferences(userId, payload.preferences);
+    sendApiResponse(response, toJsonResponse(200, result, corsHeaders));
+    return;
+  }
+
+  // Office page (docs/plans/current-officials.md): the current official(s)
+  // of one office in one district. Public and ID-only, like election detail.
+  if (isOfficeOfficialsPath(url.pathname)) {
+    if (request.method !== "GET") {
+      sendApiResponse(
+        response,
+        toErrorResponse(
+          405,
+          "method_not_allowed",
+          "Use GET /api/offices/:office_id/districts/:district_id/officials",
+          {
+            ...corsHeaders,
+            allow: "GET",
+          }
+        )
+      );
+      return;
+    }
+    if (!options.lookupOfficeOfficials) {
+      sendApiResponse(
+        response,
+        toErrorResponse(500, "internal_error", "Office officials lookup is not configured", corsHeaders)
+      );
+      return;
+    }
+
+    const { officeId, districtId } = parseOfficeOfficialsPath(url);
+    const result = await options.lookupOfficeOfficials(officeId, districtId);
+    if (!result) {
+      sendApiResponse(response, toErrorResponse(404, "not_found", "Office not found", corsHeaders));
+      return;
+    }
     sendApiResponse(response, toJsonResponse(200, result, corsHeaders));
     return;
   }

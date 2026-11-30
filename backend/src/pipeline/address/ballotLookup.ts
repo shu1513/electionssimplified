@@ -102,6 +102,7 @@ import { loadSanJoseCandidateFinanceSummariesByCandidateElection } from "../sanJ
 import { loadSouthCarolinaCandidateFinanceSummariesByCandidateElection } from "../southCarolinaFinance/southCarolinaBallotLookupFinanceLoader.js";
 
 import { isOutsideAppellateElectorate } from "./appellateRetentionElectorate.js";
+import { lookupCurrentOfficialsByDistrictIds, type CurrentOfficialsEntry } from "./currentOfficials.js";
 import {
   electionYear,
   candidateElectionKey,
@@ -419,6 +420,9 @@ export type BallotSummaryResult = {
   district_ids: string[];
   districts: BallotLookupDistrict[];
   elections: BallotLookupElectionSummary[];
+  // Who holds each office in these districts today (currentOfficials.ts).
+  // Does not depend on any election being upcoming.
+  officials: CurrentOfficialsEntry[];
 };
 
 // Whether a seat on a reviewed ward row may still not be the reader's: the
@@ -1750,7 +1754,7 @@ export async function lookupBallotSummariesByDistrictIds(
 ): Promise<BallotSummaryResult> {
   const ids = normalizeIds(districtIds);
   if (ids.length === 0) {
-    return { district_ids: [], districts: [], elections: [] };
+    return { district_ids: [], districts: [], elections: [], officials: [] };
   }
 
   const districtResult = await db.query<DistrictRow>(
@@ -1856,6 +1860,8 @@ export async function lookupBallotSummariesByDistrictIds(
       district_ids: ids,
       districts: districtResult.rows.map(toDistrict),
       elections: [],
+      // No upcoming election is when the officials list matters most.
+      officials: await lookupCurrentOfficialsByDistrictIds(db, ids),
     };
   }
 
@@ -1999,6 +2005,10 @@ export async function lookupBallotSummariesByDistrictIds(
   // test mocks keep their slots (same convention as the loaders above).
   const currentRatingByElection = await loadCurrentCompetitivenessByElection(db, electionResult.rows);
 
+  // Current officials load after every pre-existing query so ordered test
+  // mocks keep their slots (same convention as the loaders above).
+  const officials = await lookupCurrentOfficialsByDistrictIds(db, ids);
+
   const localAreaAmbiguous = localAreaAmbiguityByDistrict(districtResult.rows);
   const elections: BallotLookupElectionSummary[] = electionResult.rows.map((row) => {
     const currentResultOutcome = resultOutcomeByElection.get(row.election_id) ?? null;
@@ -2099,6 +2109,7 @@ export async function lookupBallotSummariesByDistrictIds(
     district_ids: ids,
     districts: districtResult.rows.map(toDistrict),
     elections,
+    officials,
   };
 }
 

@@ -18,6 +18,7 @@ describe("toDemoBallotSummary", () => {
     ({
       district_ids: ["d1"],
       districts: [],
+      officials: [],
       elections: [
         {
           id: "e1",
