@@ -203,7 +203,7 @@ describe("lookupCurrentOfficialsByDistrictIds", () => {
     ]);
   });
 
-  it("orders offices the way ballot races are ordered", async () => {
+  it("orders offices the way the state's ballot orders races", async () => {
     const office = (index: number, name: string, scope: string, family: string | null = "non_judicial_office") =>
       termRow({
         office_id: officeIdFor(index),
@@ -216,30 +216,40 @@ describe("lookupCurrentOfficialsByDistrictIds", () => {
       rows: [
         office(1, "County Commissioner", "county"),
         office(2, "Supreme Court Associate Justice", "statewide", "judicial_office"),
-        office(3, "Governor", "statewide"),
+        office(3, "Commissioner of Insurance", "statewide"),
         office(4, "School Board Member", "school_unified"),
         office(5, "U.S. Senator", "statewide", "us_senate"),
         office(6, "Mayor", "place"),
         office(7, "State Representative", "state_lower"),
+        // No election on file for this office: still a statewide executive.
         office(8, "Attorney General", "statewide", null),
         office(9, "U.S. Representative", "us_house"),
         office(10, "State Senator", "state_upper"),
+        office(11, "Governor", "statewide"),
+        office(12, "District Court Judge", "county", "judicial_office"),
+        office(13, "State Auditor", "statewide"),
       ],
     });
 
     const officials = await lookupCurrentOfficialsByDistrictIds({ query } as never, [statewideId], now);
 
+    // North Carolina: the Council of State in its own order (Governor first,
+    // not alphabetical), appellate courts before the legislature, trial
+    // courts between the state house and the county.
     expect(officials.map((entry) => entry.office_name)).toEqual([
       "U.S. Senator",
       "U.S. Representative",
-      "Attorney General",
       "Governor",
+      "Attorney General",
+      "State Auditor",
+      "Commissioner of Insurance",
+      "Supreme Court Associate Justice",
       "State Senator",
       "State Representative",
+      "District Court Judge",
       "County Commissioner",
       "Mayor",
       "School Board Member",
-      "Supreme Court Associate Justice",
     ]);
   });
 });

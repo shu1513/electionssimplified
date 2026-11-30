@@ -1,7 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 
 import type { ElectionContestFamily, ElectionDistrictType, OfficeScope } from "../../types/election.js";
-import { stateBaselineContestRank } from "./ballotContestRank.js";
+import {
+  stateBallotContestRank,
+  withinTierOfficeRank,
+  type StateRankableElection,
+} from "./stateBallotOrderRules.js";
 
 // Who holds each office today (docs/plans/current-officials.md). Rows come
 // from public.officeholder_terms; a term is current when
@@ -84,13 +88,18 @@ function compareHolders(a: CurrentOfficialHolder, b: CurrentOfficialHolder): num
   );
 }
 
-// The office's place in ballot order: the same rank the ballot gives a race
-// for this office in this district.
-function officeBallotRank(row: CurrentTermRow): number {
-  return stateBaselineContestRank({
+// The office as the ballot's ordering sees a race for it. No election stands
+// behind an officeholder, so it ranks as a contest on the state's general
+// ballot, which is the order the state rules are written for. Whether the
+// office is partisan is not known here.
+function toRankableOffice(row: CurrentTermRow, today: string): StateRankableElection {
+  return {
     race_type: "office",
     discovery_contest_family: row.discovery_contest_family,
     official_ballot_title: row.office_name,
+    election_stage: "general",
+    election_date: today,
+    is_partisan: null,
     district: {
       id: row.district_id,
       district_type: row.district_type,
@@ -107,13 +116,13 @@ function officeBallotRank(row: CurrentTermRow): number {
       canonical_name: row.office_name,
       summary: row.office_summary,
     },
-  });
+  };
 }
 
 // Current officials for an address's districts: one entry per office and
-// district, in ballot order, each with its holders. A confirmed vacancy is a
-// holder with vacancy: true and no candidate. A term whose candidate was
-// deleted or merged is skipped.
+// district, in the state's ballot order, each with its holders. A confirmed
+// vacancy is a holder with vacancy: true and no candidate. A term whose
+// candidate was deleted or merged is skipped.
 export async function lookupCurrentOfficialsByDistrictIds(
   db: Queryable,
   districtIds: readonly string[],
@@ -132,8 +141,8 @@ export async function lookupCurrentOfficialsByDistrictIds(
         o.summary AS office_summary,
         -- The contest family of this office's latest election in this
         -- district. The ballot rank reads it to put U.S. Senate with the
-        -- federal offices and judges in the judicial block; an office with
-        -- no election on file ranks by its scope alone.
+        -- federal offices and judges in the state's judicial slot; an office
+        -- with no election on file ranks by its scope alone.
         (
           SELECT e.discovery_contest_family
           FROM public.elections AS e
@@ -172,13 +181,20 @@ export async function lookupCurrentOfficialsByDistrictIds(
     [districtIds, now.toISOString()]
   );
 
-  const groups = new Map<string, { rank: number; entry: CurrentOfficialsEntry }>();
+  const today = now.toISOString().slice(0, 10);
+  const groups = new Map<string, { rank: number; withinTierRank: number; entry: CurrentOfficialsEntry }>();
   for (const row of result.rows) {
     const key = `${row.office_id}:${row.district_id}`;
     let group = groups.get(key);
     if (!group) {
+      const rankable = toRankableOffice(row, today);
       group = {
-        rank: officeBallotRank(row),
+        // The same two ranks the ballot sorts races by: the state's contest
+        // order, then the state's ladder inside the statewide executives
+        // (Governor first). No county context is passed, so the few
+        // county-specific orders do not apply.
+        rank: stateBallotContestRank(rankable),
+        withinTierRank: withinTierOfficeRank(rankable),
         entry: {
           office_id: row.office_id,
           office_name: row.office_name,
@@ -193,12 +209,14 @@ export async function lookupCurrentOfficialsByDistrictIds(
     group.entry.holders.push(toHolder(row));
   }
 
-  // Ballot rank first, then office name (the ballot's own title tie-break),
-  // then district name for the same office in two districts.
+  // Ballot rank, then the within-tier ladder, then office name (the ballot's
+  // own title tie-break), then district name for the same office in two
+  // districts.
   return [...groups.values()]
     .sort(
       (a, b) =>
         a.rank - b.rank ||
+        a.withinTierRank - b.withinTierRank ||
         a.entry.office_name.localeCompare(b.entry.office_name, "en") ||
         a.entry.district_name.localeCompare(b.entry.district_name, "en")
     )

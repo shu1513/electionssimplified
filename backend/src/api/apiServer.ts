@@ -37,6 +37,7 @@ import {
   toDemoCandidateDetail,
   toDemoElectionChoice,
   toDemoElectionDetail,
+  toDemoOfficeOfficials,
 } from "./demoView.js";
 import {
   ADDRESS_AUTOCOMPLETE_PATH,
@@ -2538,7 +2539,7 @@ async function dispatchApiRequest(
       sendApiResponse(response, toErrorResponse(404, "not_found", "Office not found", corsHeaders));
       return;
     }
-    sendApiResponse(response, toJsonResponse(200, result, corsHeaders));
+    sendApiResponse(response, toJsonResponse(200, isDemoRequest() ? toDemoOfficeOfficials(result) : result, corsHeaders));
     return;
   }
 

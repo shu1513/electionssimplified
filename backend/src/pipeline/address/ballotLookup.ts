@@ -1743,6 +1743,27 @@ async function loadFullElectionDetails(
   }));
 }
 
+// Current officials for the resolved districts. A ward the address only
+// touches on a line shared with a sibling ward (both resolved) is left out:
+// a ward seat shows only for addresses inside that ward, and here the
+// resolver cannot say which ward that is. Same check the ballot uses to flag
+// such a seat (localAreaAmbiguityByDistrict).
+async function loadCurrentOfficials(
+  db: Queryable,
+  districtIds: readonly string[],
+  districtRows: readonly DistrictRow[]
+): Promise<CurrentOfficialsEntry[]> {
+  const localAreaAmbiguous = localAreaAmbiguityByDistrict(districtRows);
+  // Lowercased: a request may spell a UUID in uppercase; the rows do not.
+  const ambiguousWardIds = new Set(
+    districtRows.filter((row) => localAreaAmbiguous(row)).map((row) => row.id.toLowerCase())
+  );
+  return lookupCurrentOfficialsByDistrictIds(
+    db,
+    districtIds.filter((id) => !ambiguousWardIds.has(id.toLowerCase()))
+  );
+}
+
 export async function lookupBallotSummariesByDistrictIds(
   db: Queryable,
   districtIds: readonly string[],
@@ -1861,7 +1882,7 @@ export async function lookupBallotSummariesByDistrictIds(
       districts: districtResult.rows.map(toDistrict),
       elections: [],
       // No upcoming election is when the officials list matters most.
-      officials: await lookupCurrentOfficialsByDistrictIds(db, ids),
+      officials: await loadCurrentOfficials(db, ids, districtResult.rows),
     };
   }
 
@@ -2007,7 +2028,7 @@ export async function lookupBallotSummariesByDistrictIds(
 
   // Current officials load after every pre-existing query so ordered test
   // mocks keep their slots (same convention as the loaders above).
-  const officials = await lookupCurrentOfficialsByDistrictIds(db, ids);
+  const officials = await loadCurrentOfficials(db, ids, districtResult.rows);
 
   const localAreaAmbiguous = localAreaAmbiguityByDistrict(districtResult.rows);
   const elections: BallotLookupElectionSummary[] = electionResult.rows.map((row) => {

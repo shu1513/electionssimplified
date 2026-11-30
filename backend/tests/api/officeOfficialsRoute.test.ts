@@ -30,13 +30,13 @@ const officeOfficials = {
 // Same in-process request helper as apiServer.test.ts, without a request body.
 async function invokeExpressApp(
   app: Express,
-  input: { method: string; path: string }
+  input: { method: string; path: string; headers?: Record<string, string> }
 ): Promise<{ statusCode: number; headers: Record<string, string>; body: unknown }> {
   const request = Readable.from([]) as IncomingMessage;
   Object.assign(request, {
     method: input.method,
     url: input.path,
-    headers: {},
+    headers: input.headers ?? {},
     socket: {
       remoteAddress: "127.0.0.1",
     },
@@ -80,6 +80,20 @@ describe("GET /api/offices/:office_id/districts/:district_id/officials", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual(officeOfficials);
     expect(lookupOfficeOfficials).toHaveBeenCalledWith(officeId, districtId);
+  });
+
+  it("serves the office with no holders to a demo request", async () => {
+    const lookupOfficeOfficials = vi.fn().mockResolvedValue(officeOfficials);
+    const app = createApiApp({ resolveAddress: vi.fn(), lookupOfficeOfficials });
+
+    const response = await invokeExpressApp(app, {
+      method: "GET",
+      path: officialsPath,
+      headers: { "x-voteapp-demo": "1" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toEqual({ ...officeOfficials, holders: [] });
   });
 
   it.each([

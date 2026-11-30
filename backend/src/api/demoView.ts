@@ -7,6 +7,7 @@
 // Pure functions over the response shapes; the API server applies them to
 // demo requests only, so a normal response never passes through here.
 import type { BallotLookupElection, BallotSummaryResult } from "../pipeline/address/ballotLookup.js";
+import type { OfficeOfficialsResult } from "../pipeline/address/currentOfficials.js";
 import type { CandidateDetailResult } from "../pipeline/candidates/candidateDetailReader.js";
 import type { UserElectionChoice } from "../pipeline/users/userElectionChoices.js";
 import { DEMO_TODAY_ISO } from "../utils/usLocalDate.js";
@@ -53,6 +54,12 @@ export function toDemoBallotSummary<Result extends BallotSummaryResult>(result: 
       };
     }),
   };
+}
+
+// The office page: the office and its description stay, the holders go, for
+// the same reason toDemoBallotSummary returns no officials.
+export function toDemoOfficeOfficials(result: OfficeOfficialsResult): OfficeOfficialsResult {
+  return { ...result, holders: [] };
 }
 
 export function toDemoElectionDetail(election: BallotLookupElection): BallotLookupElection {
