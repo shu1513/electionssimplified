@@ -63,6 +63,7 @@
     "election-results:enrich": "tsx src/scripts/enrichElectionResults.ts",
     "election-results:live:ai-probe": "tsx src/scripts/liveElectionResultAiProbe.ts",
     "candidates:roster:enrich": "tsx src/scripts/enrichCandidateRoster.ts",
+    "manual:officeholder-roster:write": "tsx src/scripts/writeManualOfficeholderRoster.ts",
     "manual:candidate-roster:inject": "tsx src/scripts/injectManualCandidateRoster.ts",
     "manual:candidate-roster:fanout": "tsx src/scripts/fanoutManualCandidateRoster.ts",
     "manual:candidate-roster:due": "tsx src/scripts/listCandidateRostersDue.ts",
