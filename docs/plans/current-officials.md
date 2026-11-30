@@ -21,14 +21,16 @@ done."
   - With upcoming elections, it appears below the races.
 - Guests and signed-in users get it for any NC address they search. Searching
   another address does not change a user's saved address.
-- One card per seat, in ballot order (`ballotContestRank.ts`). Each card shows
-  the seat, the holder's name and party, the source, and the date the
-  information was checked. It shows the term end only when known. Each card
-  links to the existing `CandidatePage`, which already shows the summary and
-  track record (`candidate_records`).
-- A seat with a confirmed vacancy says so. A seat we have not researched is
-  not shown.
-- Reuse the existing card components. No new colors, bands, or banners.
+- A plain list, one line per office, in ballot order (`ballotContestRank.ts`):
+  the office name, then the official's name and party. Most offices have one
+  official. Offices with more than one (U.S. Senate, at-large boards) list
+  each person under the same office name.
+- Each name links to the existing `CandidatePage`, which already shows the
+  summary and track record (`candidate_records`). Sources and check dates are
+  stored but not shown in the list.
+- A seat with a confirmed vacancy shows "Vacant". A seat we have not
+  researched is not shown.
+- Reuse existing styles. No new colors, bands, or banners.
 
 ## Key facts (local DB, 2026-11-29)
 
@@ -111,7 +113,7 @@ to the newcomer on that day with no extra job.
 
 - `BallotPage` calls `POST /api/officials/lookup` with the same address it
   used for the ballot. It renders the "Current officials" section under the
-  empty-ballot notice, or below the races when there are any. Cards link to
+  empty-ballot notice, or below the races when there are any. Names link to
   `CandidatePage`.
 - If the lookup fails or returns no seats, the section is hidden and the
   ballot page works as it does today.
@@ -128,7 +130,7 @@ need no new local boundary work.
   boundary checks).
 - Other states. The table and stage are state-neutral.
 - Showing the next House member under the new map before Jan 3, 2027.
-- Mobile app, record counts on cards, and past officeholders.
+- Mobile app, record counts in the list, and past officeholders.
 - New kinds of records. The track record is whatever `candidate_records`
   already has.
 
