@@ -13,10 +13,14 @@ done."
 
 ## What the user sees
 
-- A "Current officials" option next to the ballot in the existing address
-  search (`frontend/src/components/AddressSearchForm.tsx`). Guests and signed-in
-  users can search any NC address. Searching another address does not change
-  a user's saved address.
+- No new button or page. The ballot page that opens after an address search
+  gets a "Current officials" section:
+  - With no upcoming elections, it appears right under the existing "No
+    upcoming elections found for these districts yet..." notice
+    (`frontend/src/pages/BallotPage.tsx`).
+  - With upcoming elections, it appears below the races.
+- Guests and signed-in users get it for any NC address they search. Searching
+  another address does not change a user's saved address.
 - One card per seat, in ballot order (`ballotContestRank.ts`). Each card shows
   the seat, the holder's name and party, the source, and the date the
   information was checked. It shows the term end only when known. Each card
@@ -105,8 +109,12 @@ to the newcomer on that day with no extra job.
 
 ### 4. Frontend
 
-- Add the "Current officials" option to the address search, a results page
-  with cards, and links to `CandidatePage`.
+- `BallotPage` calls `POST /api/officials/lookup` with the same address it
+  used for the ballot. It renders the "Current officials" section under the
+  empty-ballot notice, or below the races when there are any. Cards link to
+  `CandidatePage`.
+- If the lookup fails or returns no seats, the section is hidden and the
+  ballot page works as it does today.
 
 ## First release scope
 
@@ -133,9 +141,11 @@ need no new local boundary work.
    Tests: one address that moved CD3 → CD1, checked just before and at noon
    Eastern on Jan 3, 2027; one unchanged address; a ZIP-only search. The
    ballot lookup must keep working as before.
-3. Web page and search option. Tests: both senators show, an off-cycle holder
-   shows, searching another address leaves the saved address alone, and a
-   profile with no researched records still renders.
+3. "Current officials" section on `BallotPage`. Tests: it shows under the
+   empty-ballot notice when no elections are upcoming and below the races
+   when some are; both senators show; an off-cycle holder shows; searching
+   another address leaves the saved address alone; a failed lookup hides the
+   section; a profile with no researched records still renders.
 
 ## Open questions
 
