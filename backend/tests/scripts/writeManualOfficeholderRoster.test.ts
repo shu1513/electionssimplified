@@ -501,6 +501,126 @@ describe("runManualOfficeholderRosterWrite", () => {
     expect(payloadDisplayName.candidateInserts()).toHaveLength(0);
   });
 
+  it("matches a new_candidate whose display_name equals the stored display_name", async () => {
+    // Neither first + last name equals the shared display name.
+    const db = fakeDatabase({
+      candidates: [
+        candidate(),
+        candidate({ id: OTHER_CANDIDATE_ID, first_name: "Robert J.", last_name: "Smith", display_name: "Bob Smith" }),
+      ],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: {
+        seats: [newCandidateSeat({ first_name: "Robert", last_name: "Smith", display_name: "Bob Smith" })],
+      },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 1,
+      candidates_created: 0,
+      changes: [{ candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched", new_candidate_name: "Bob Smith" }],
+    });
+    expect(db.candidateInserts()).toHaveLength(0);
+    expect(db.writes()[0]?.values[0]).toBe(OTHER_CANDIDATE_ID);
+  });
+
+  it("resolves a later seat that uses the display name an earlier seat gave a matched candidate", async () => {
+    // Stored as William Jones. The first seat matches him and calls him Bill
+    // Jones; the second seat names Bill Jones and must reach the same row, on
+    // this run and on every re-run (no candidate row is created either time).
+    const db = fakeDatabase({
+      candidates: [
+        candidate(),
+        candidate({
+          id: OTHER_CANDIDATE_ID,
+          first_name: "William",
+          last_name: "Jones",
+          display_name: "William Jones",
+        }),
+      ],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: {
+        seats: [
+          newCandidateSeat(
+            { first_name: "William", last_name: "Jones", display_name: "Bill Jones" },
+            { seat_label: "Seat 1" }
+          ),
+          newCandidateSeat({ first_name: "Bill", last_name: "Jones" }, { seat_label: "Seat 2" }),
+        ],
+      },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 2,
+      candidates_created: 0,
+      changes: [
+        { seat: "seats[0]", candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched" },
+        { seat: "seats[1]", candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched" },
+      ],
+    });
+    expect(db.candidateInserts()).toHaveLength(0);
+    const writes = db.writes();
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.values.slice(0, 4)).toEqual([OTHER_CANDIDATE_ID, OFFICE_ID, DISTRICT_ID, "Seat 1"]);
+    expect(writes[1]?.values.slice(0, 4)).toEqual([OTHER_CANDIDATE_ID, OFFICE_ID, DISTRICT_ID, "Seat 2"]);
+  });
+
+  it("matches an accented name however the accent is encoded", async () => {
+    // Stored with "e" plus a combining accent; the payload uses the single
+    // code point "é".
+    const decomposed = fakeDatabase({
+      candidates: [
+        candidate({
+          id: OTHER_CANDIDATE_ID,
+          first_name: "Jose\u0301",
+          last_name: "Rivera",
+          display_name: "Jose\u0301 Rivera",
+        }),
+      ],
+    });
+    const first = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ first_name: "Jos\u00e9" })] },
+      pool: decomposed.pool,
+    });
+    expect(first).toMatchObject({
+      candidates_created: 0,
+      changes: [{ candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched" }],
+    });
+    expect(decomposed.candidateInserts()).toHaveLength(0);
+
+    // Stored with the single code point; the payload has no accent at all.
+    const precomposed = fakeDatabase({
+      candidates: [
+        candidate({
+          id: OTHER_CANDIDATE_ID,
+          first_name: "Jos\u00e9",
+          last_name: "Rivera",
+          display_name: "Jos\u00e9 Rivera",
+        }),
+      ],
+    });
+    const second = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ first_name: "Jose" })] },
+      pool: precomposed.pool,
+    });
+    expect(second).toMatchObject({
+      candidates_created: 0,
+      changes: [{ candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched" }],
+    });
+    expect(precomposed.candidateInserts()).toHaveLength(0);
+  });
+
   it("fails the whole payload when a new_candidate matches two live candidates", async () => {
     const db = fakeDatabase({
       candidates: [

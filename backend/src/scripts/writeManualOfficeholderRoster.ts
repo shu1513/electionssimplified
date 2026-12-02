@@ -100,9 +100,10 @@ type CandidateNameRow = {
 type StateCandidate = {
   // null = a dry run would create this person; not in the database.
   id: string | null;
-  // normalizeCandidateName of first_name + " " + last_name, and of display_name.
-  full_name: string;
-  display_name: string;
+  // Every name the person goes by, as name keys (see nameKey): the stored
+  // first_name + " " + last_name and display_name, plus both names from every
+  // payload seat already resolved to this person.
+  names: Set<string>;
   // The payload seat that created this person in this run; null = already stored.
   created_by: string | null;
 };
@@ -263,6 +264,14 @@ async function assertReferencesExist(client: PoolClient, seats: readonly Officeh
   }
 }
 
+// The form names are compared in. normalizeCandidateName drops every non-ASCII
+// character, so "é" typed as one code point and as "e" plus a combining accent
+// would give different keys ("jos", "jose"). Accents are split off and dropped
+// first: both spellings, and plain "Jose", give "jose".
+function nameKey(value: string): string {
+  return normalizeCandidateName(value.normalize("NFD").replace(/\p{M}/gu, ""));
+}
+
 // Every live candidate in the state. Names are compared in TypeScript, not in
 // SQL: stored names carry roster footnote markers ("Oberlander *") that an
 // equality filter on last_name would miss.
@@ -283,16 +292,21 @@ async function loadLiveStateCandidates(client: PoolClient, state: string): Promi
   );
   return result.rows.map((row) => ({
     id: row.id,
-    full_name: normalizeCandidateName(`${row.first_name ?? ""} ${row.last_name ?? ""}`),
-    display_name: normalizeCandidateName(row.display_name ?? ""),
+    names: new Set(
+      [nameKey(`${row.first_name ?? ""} ${row.last_name ?? ""}`), nameKey(row.display_name ?? "")].filter(
+        (name) => name.length > 0
+      )
+    ),
     created_by: null,
   }));
 }
 
 // Gives every payload seat its holder. A new_candidate is matched to the one
-// live candidate with the same name in the district's state, or created. A
-// created person joins the state's list, so the same person on a later seat
-// matches that entry instead of being created again.
+// live candidate in the district's state who shares a name with it (first +
+// last name or display name, on either side), or created. A created person
+// joins the state's list, and every resolved seat adds its names to the
+// person it resolved to, so the same person on a later seat resolves to the
+// same entry whichever of those names that seat uses.
 async function resolveSeatHolders(input: {
   client: PoolClient;
   seats: readonly OfficeholderRosterSeat[];
@@ -347,14 +361,14 @@ async function resolveSeatHolders(input: {
           `${person.display_name} cannot be matched or created; use candidate_id`
       );
     }
-    const fullName = normalizeCandidateName(`${person.first_name} ${person.last_name}`);
+    const fullName = nameKey(`${person.first_name} ${person.last_name}`);
     if (fullName.length === 0) {
       throw new Error(
         `${label} new_candidate ${person.display_name} has no letters or digits (a-z, 0-9) in first_name and ` +
           `last_name to match on; use candidate_id`
       );
     }
-    const displayName = normalizeCandidateName(person.display_name);
+    const personNames = [fullName, nameKey(person.display_name)].filter((name) => name.length > 0);
 
     let stateCandidates = candidatesByState.get(state);
     if (!stateCandidates) {
@@ -362,12 +376,7 @@ async function resolveSeatHolders(input: {
       candidatesByState.set(state, stateCandidates);
     }
 
-    const matches = stateCandidates.filter(
-      (row) =>
-        row.full_name === fullName ||
-        row.display_name === fullName ||
-        (displayName.length > 0 && row.full_name === displayName)
-    );
+    const matches = stateCandidates.filter((row) => personNames.some((name) => row.names.has(name)));
     if (matches.length > 1) {
       const ids = matches.map((row) => row.id ?? `the new candidate from ${row.created_by}`);
       throw new Error(
@@ -402,9 +411,12 @@ async function resolveSeatHolders(input: {
           throw new Error(`${label} new_candidate ${person.display_name}: insert into public.candidates returned no id`);
         }
       }
-      candidate = { id, full_name: fullName, display_name: displayName, created_by: label };
+      candidate = { id, names: new Set(), created_by: label };
       stateCandidates.push(candidate);
       candidatesCreated += 1;
+    }
+    for (const name of personNames) {
+      candidate.names.add(name);
     }
 
     resolved.push({
