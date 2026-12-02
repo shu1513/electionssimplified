@@ -6,6 +6,7 @@ const OFFICE_ID = "00000000-0000-4000-8000-0000000000a1";
 const DISTRICT_ID = "00000000-0000-4000-8000-0000000000b1";
 const CANDIDATE_ID = "00000000-0000-4000-8000-0000000000c1";
 const SOURCE_URL = "https://ncleg.gov/Members/Biography/S/434";
+const NEW_CANDIDATE_SOURCE_URL = "https://ncleg.gov/Members/Biography/S/435";
 
 function seat(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -17,6 +18,20 @@ function seat(overrides: Record<string, unknown> = {}): Record<string, unknown> 
     source_url: SOURCE_URL,
     ...overrides,
   };
+}
+
+function newCandidate(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    first_name: "Alex",
+    last_name: "Rivera",
+    source_url: NEW_CANDIDATE_SOURCE_URL,
+    ...overrides,
+  };
+}
+
+// A seat whose holder is named with new_candidate instead of candidate_id.
+function newCandidateSeat(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return seat({ candidate_id: undefined, new_candidate: newCandidate(overrides) });
 }
 
 function reasonOf(value: unknown): string {
@@ -49,6 +64,7 @@ describe("parseOfficeholderRosterPayload", () => {
             district_id: DISTRICT_ID,
             seat_label: "Class 2",
             candidate_id: CANDIDATE_ID,
+            new_candidate: null,
             term_start: "2023-01-03T17:00:00.000Z",
             term_end: "2029-01-03T17:00:00.000Z",
             source_url: SOURCE_URL,
@@ -81,6 +97,39 @@ describe("parseOfficeholderRosterPayload", () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.payload.seats[0]?.candidate_id).toBeNull();
+      expect(parsed.payload.seats[0]?.new_candidate).toBeNull();
+    }
+  });
+
+  it("accepts a new_candidate, trims the names, and defaults display_name and party", () => {
+    const parsed = parseOfficeholderRosterPayload({
+      seats: [newCandidateSeat({ first_name: "  Alex ", last_name: " De  la   Cruz " })],
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.seats[0]?.candidate_id).toBeNull();
+      expect(parsed.payload.seats[0]?.new_candidate).toEqual({
+        first_name: "Alex",
+        last_name: "De la Cruz",
+        display_name: "Alex De la Cruz",
+        party: "Unknown",
+        source_url: NEW_CANDIDATE_SOURCE_URL,
+      });
+    }
+  });
+
+  it("keeps a given display_name and party on a new_candidate", () => {
+    const parsed = parseOfficeholderRosterPayload({
+      seats: [newCandidateSeat({ display_name: " Alex  J. Rivera ", party: " Dem " })],
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.seats[0]?.new_candidate).toMatchObject({
+        first_name: "Alex",
+        last_name: "Rivera",
+        display_name: "Alex J. Rivera",
+        party: "Dem",
+      });
     }
   });
 
@@ -110,11 +159,15 @@ describe("parseOfficeholderRosterPayload", () => {
     expect(reasonOf({ seats: [seat({ term_end: "2026-12-31" })] })).toContain("term_end must be after term_start");
   });
 
-  it("requires exactly one of candidate_id or vacancy: true", () => {
-    expect(reasonOf({ seats: [seat({ vacancy: true })] })).toContain("exactly one of candidate_id or vacancy: true");
-    expect(reasonOf({ seats: [seat({ candidate_id: undefined })] })).toContain(
-      "exactly one of candidate_id or vacancy: true"
-    );
+  it("requires exactly one of candidate_id, new_candidate, or vacancy: true", () => {
+    const exactlyOne = "exactly one of candidate_id, new_candidate, or vacancy: true";
+    expect(reasonOf({ seats: [seat({ vacancy: true })] })).toContain(exactlyOne);
+    expect(reasonOf({ seats: [seat({ candidate_id: undefined })] })).toContain(exactlyOne);
+    expect(reasonOf({ seats: [seat({ new_candidate: newCandidate() })] })).toContain(exactlyOne);
+    expect(
+      reasonOf({ seats: [seat({ candidate_id: undefined, new_candidate: newCandidate(), vacancy: true })] })
+    ).toContain(exactlyOne);
+    expect(reasonOf({ seats: [seat({ new_candidate: newCandidate(), vacancy: true })] })).toContain(exactlyOne);
     expect(reasonOf({ seats: [seat({ vacancy: "yes" })] })).toContain("vacancy must be true or omitted");
   });
 
@@ -123,6 +176,42 @@ describe("parseOfficeholderRosterPayload", () => {
     expect(reasonOf({ seats: [seat({ source_url: "not a url" })] })).toContain("must be valid https URL");
     expect(reasonOf({ seats: [seat({ source_url: "http://ncleg.gov/Members/Biography/S/434" })] })).toContain(
       "must be valid https URL"
+    );
+  });
+
+  it("requires a new_candidate object with a first and last name", () => {
+    expect(reasonOf({ seats: [seat({ candidate_id: undefined, new_candidate: "Alex Rivera" })] })).toContain(
+      "seats[0] new_candidate must be an object"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ first_name: "  " })] })).toContain(
+      "seats[0] new_candidate first_name must be non-empty string"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ last_name: undefined })] })).toContain(
+      "seats[0] new_candidate last_name must be non-empty string"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ display_name: 7 })] })).toContain(
+      "seats[0] new_candidate display_name must be non-empty string when present"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ party: "" })] })).toContain(
+      "seats[0] new_candidate party must be non-empty string when present"
+    );
+  });
+
+  it("requires an https source URL on a new_candidate", () => {
+    expect(reasonOf({ seats: [newCandidateSeat({ source_url: undefined })] })).toContain(
+      "seats[0] new_candidate source_url must be non-empty string"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ source_url: "not a url" })] })).toContain(
+      "seats[0] new_candidate source_url must be valid https URL"
+    );
+    expect(
+      reasonOf({ seats: [newCandidateSeat({ source_url: "http://ncleg.gov/Members/Biography/S/435" })] })
+    ).toContain("seats[0] new_candidate source_url must be valid https URL");
+  });
+
+  it("rejects an unknown key inside new_candidate", () => {
+    expect(reasonOf({ seats: [newCandidateSeat({ middle_name: "Jordan" })] })).toContain(
+      'seats[0] new_candidate has unknown key "middle_name"'
     );
   });
 

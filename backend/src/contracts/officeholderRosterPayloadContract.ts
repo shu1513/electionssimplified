@@ -4,21 +4,41 @@ import { normalizeHttpUrl } from "../utils/normalizeHttpUrl.js";
 //
 // One entry per person per seat per term. A seat is office + district +
 // seat_label; the label is only needed where one office and district has more
-// than one seat (the two U.S. Senate seats). A confirmed empty seat is written
-// with vacancy: true instead of a candidate_id.
+// than one seat (the two U.S. Senate seats).
+//
+// Each entry names its holder in exactly one of three ways:
+//   - candidate_id: the holder's row in public.candidates;
+//   - new_candidate: a holder with no candidate profile yet. The writer links
+//     the one live candidate with the same name in the district's state, or
+//     creates a minimal profile when there is none;
+//   - vacancy: true: a confirmed empty seat.
 //
 // Dates are ISO 8601. A date-only value means midnight America/New_York on
 // that day. A handover at another time of day needs a full timestamp with an
 // offset ("2027-01-03T12:00:00-05:00" for the U.S. House noon handover). The
 // parsed payload carries every instant as a UTC ISO string.
 
+export type OfficeholderRosterNewCandidate = {
+  first_name: string;
+  last_name: string;
+  // "<first_name> <last_name>" when the payload gives none.
+  display_name: string;
+  // "Unknown" when the payload gives none.
+  party: string;
+  // The page that names the person.
+  source_url: string;
+};
+
 export type OfficeholderRosterSeat = {
   office_id: string;
   district_id: string;
   // '' when the office has one seat in the district.
   seat_label: string;
-  // null = confirmed vacancy.
+  // public.candidates.id. null = new_candidate or confirmed vacancy.
   candidate_id: string | null;
+  // A holder with no candidate profile yet. null = candidate_id or confirmed
+  // vacancy (a vacancy has both null).
+  new_candidate: OfficeholderRosterNewCandidate | null;
   term_start: string;
   term_end: string;
   // The official roster or certified result that names the holder.
@@ -39,6 +59,10 @@ type OfficeholderRosterSeatParse =
   | { ok: true; seat: OfficeholderRosterSeat }
   | { ok: false; reason: string };
 
+type OfficeholderRosterNewCandidateParse =
+  | { ok: true; new_candidate: OfficeholderRosterNewCandidate }
+  | { ok: false; reason: string };
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Groups 1-3 are the calendar date. Group 4 is the optional time, which must
@@ -48,6 +72,8 @@ const ISO_DATE_OR_TIMESTAMP_PATTERN =
 
 const DATE_FORMAT_HINT =
   'an ISO 8601 date ("2027-01-01", midnight America/New_York) or a timestamp with an offset ("2027-01-03T12:00:00-05:00")';
+
+const NEW_CANDIDATE_KEYS: readonly string[] = ["first_name", "last_name", "display_name", "party", "source_url"];
 
 const NEW_YORK_HOUR_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -77,6 +103,11 @@ function parseUuid(value: unknown): string | null {
   }
   const uuid = value.trim().toLowerCase();
   return UUID_PATTERN.test(uuid) ? uuid : null;
+}
+
+function parseHttpsUrl(value: string): string | null {
+  const url = normalizeHttpUrl(value);
+  return url && /^https:\/\//i.test(value.trim()) ? url : null;
 }
 
 function newYorkHour(instant: Date): number {
@@ -124,6 +155,55 @@ function parseInstant(value: unknown): Date | null {
   return null;
 }
 
+function parseOfficeholderRosterNewCandidate(value: unknown, label: string): OfficeholderRosterNewCandidateParse {
+  if (!isPlainObject(value)) {
+    return { ok: false, reason: `${label} must be an object { first_name, last_name, source_url }` };
+  }
+  const unknownKey = Object.keys(value).find((key) => !NEW_CANDIDATE_KEYS.includes(key));
+  if (unknownKey !== undefined) {
+    return {
+      ok: false,
+      reason: `${label} has unknown key "${unknownKey}" (allowed: ${NEW_CANDIDATE_KEYS.join(", ")})`,
+    };
+  }
+
+  if (!isNonEmptyString(value.first_name)) {
+    return { ok: false, reason: `${label} first_name must be non-empty string` };
+  }
+  if (!isNonEmptyString(value.last_name)) {
+    return { ok: false, reason: `${label} last_name must be non-empty string` };
+  }
+  if (!isAbsent(value.display_name) && !isNonEmptyString(value.display_name)) {
+    return { ok: false, reason: `${label} display_name must be non-empty string when present` };
+  }
+  if (!isAbsent(value.party) && !isNonEmptyString(value.party)) {
+    return { ok: false, reason: `${label} party must be non-empty string when present` };
+  }
+
+  if (!isNonEmptyString(value.source_url)) {
+    return { ok: false, reason: `${label} source_url must be non-empty string (the page that names the person)` };
+  }
+  const sourceUrl = parseHttpsUrl(value.source_url);
+  if (!sourceUrl) {
+    return { ok: false, reason: `${label} source_url must be valid https URL: ${value.source_url}` };
+  }
+
+  const firstName = normalizeText(value.first_name);
+  const lastName = normalizeText(value.last_name);
+  return {
+    ok: true,
+    new_candidate: {
+      first_name: firstName,
+      last_name: lastName,
+      display_name: isNonEmptyString(value.display_name)
+        ? normalizeText(value.display_name)
+        : `${firstName} ${lastName}`,
+      party: isNonEmptyString(value.party) ? normalizeText(value.party) : "Unknown",
+      source_url: sourceUrl,
+    },
+  };
+}
+
 function parseOfficeholderRosterSeat(value: unknown, label: string): OfficeholderRosterSeatParse {
   if (!isPlainObject(value)) {
     return { ok: false, reason: `${label} must be an object` };
@@ -150,10 +230,12 @@ function parseOfficeholderRosterSeat(value: unknown, label: string): Officeholde
     return { ok: false, reason: `${label} vacancy must be true or omitted` };
   }
   const hasCandidate = !isAbsent(value.candidate_id);
-  if (hasCandidate === (value.vacancy === true)) {
+  const hasNewCandidate = !isAbsent(value.new_candidate);
+  const holderForms = [hasCandidate, hasNewCandidate, value.vacancy === true].filter(Boolean).length;
+  if (holderForms !== 1) {
     return {
       ok: false,
-      reason: `${label} must have exactly one of candidate_id or vacancy: true (a confirmed empty seat has no candidate_id)`,
+      reason: `${label} must have exactly one of candidate_id, new_candidate, or vacancy: true (new_candidate names a holder with no candidate profile yet; a confirmed empty seat has neither)`,
     };
   }
   let candidateId: string | null = null;
@@ -162,6 +244,14 @@ function parseOfficeholderRosterSeat(value: unknown, label: string): Officeholde
     if (!candidateId) {
       return { ok: false, reason: `${label} candidate_id must be a UUID (public.candidates.id)` };
     }
+  }
+  let newCandidate: OfficeholderRosterNewCandidate | null = null;
+  if (hasNewCandidate) {
+    const parsed = parseOfficeholderRosterNewCandidate(value.new_candidate, `${label} new_candidate`);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    newCandidate = parsed.new_candidate;
   }
 
   const termStart = parseInstant(value.term_start);
@@ -185,8 +275,8 @@ function parseOfficeholderRosterSeat(value: unknown, label: string): Officeholde
       reason: `${label} source_url must be non-empty string (the official roster or certified results page)`,
     };
   }
-  const sourceUrl = normalizeHttpUrl(value.source_url);
-  if (!sourceUrl || !/^https:\/\//i.test(value.source_url.trim())) {
+  const sourceUrl = parseHttpsUrl(value.source_url);
+  if (!sourceUrl) {
     return { ok: false, reason: `${label} source_url must be valid https URL: ${value.source_url}` };
   }
 
@@ -206,6 +296,7 @@ function parseOfficeholderRosterSeat(value: unknown, label: string): Officeholde
       district_id: districtId,
       seat_label: seatLabel,
       candidate_id: candidateId,
+      new_candidate: newCandidate,
       term_start: termStart.toISOString(),
       term_end: termEnd.toISOString(),
       source_url: sourceUrl,
