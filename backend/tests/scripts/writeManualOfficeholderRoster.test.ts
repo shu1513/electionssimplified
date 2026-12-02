@@ -11,18 +11,30 @@ const DISTRICT_ID = "00000000-0000-4000-8000-0000000000b1";
 const CANDIDATE_ID = "00000000-0000-4000-8000-0000000000c1";
 const OTHER_CANDIDATE_ID = "00000000-0000-4000-8000-0000000000c2";
 const SURVIVING_CANDIDATE_ID = "00000000-0000-4000-8000-0000000000c3";
+const OUT_OF_STATE_CANDIDATE_ID = "00000000-0000-4000-8000-0000000000c4";
+const NEW_CANDIDATE_ID = "00000000-0000-4000-8000-0000000000c9";
 const EXISTING_TERM_ID = "00000000-0000-4000-8000-0000000000d1";
 const NEW_TERM_ID = "00000000-0000-4000-8000-0000000000d2";
 const SOURCE_URL = "https://ncleg.gov/Members/Biography/H/800";
+const NEW_CANDIDATE_SOURCE_URL = "https://ncleg.gov/Members/Biography/H/801";
+const DISTRICT_STATE = "NC";
 
 const TERM_START = "2027-01-03T17:00:00.000Z";
 const TERM_END = "2029-01-03T17:00:00.000Z";
 
 const INSERT_TERM = /INSERT INTO public\.officeholder_terms/;
 const UPDATE_TERM = /UPDATE public\.officeholder_terms/;
+const INSERT_CANDIDATE = /INSERT INTO public\.candidates/;
+
+// The stored name of the person the new_candidate seats name.
+const ALEX_RIVERA = { first_name: "Alex", last_name: "Rivera", display_name: "Alex Rivera" };
 
 type FakeCandidate = {
   id: string;
+  first_name: string;
+  last_name: string;
+  display_name: string | null;
+  state: string;
   merged_into_candidate_id: string | null;
   deleted_at: string | null;
 };
@@ -56,9 +68,30 @@ function seat(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   };
 }
 
+// A seat whose holder is named with new_candidate instead of candidate_id.
+function newCandidateSeat(
+  newCandidate: Record<string, unknown> = {},
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return seat({
+    candidate_id: undefined,
+    new_candidate: {
+      first_name: "Alex",
+      last_name: "Rivera",
+      source_url: NEW_CANDIDATE_SOURCE_URL,
+      ...newCandidate,
+    },
+    ...overrides,
+  });
+}
+
 function candidate(overrides: Partial<FakeCandidate> = {}): FakeCandidate {
   return {
     id: CANDIDATE_ID,
+    first_name: "Jane",
+    last_name: "Doe",
+    display_name: "Jane Doe",
+    state: DISTRICT_STATE,
     merged_into_candidate_id: null,
     deleted_at: null,
     ...overrides,
@@ -87,13 +120,29 @@ function fakeDatabase(input: { candidates?: FakeCandidate[]; terms?: FakeTerm[] 
         return { rows: [{ id: OFFICE_ID }] };
       }
       if (text.includes("FROM public.districts")) {
-        return { rows: [{ id: DISTRICT_ID }] };
+        return { rows: [{ id: DISTRICT_ID, state: DISTRICT_STATE }] };
+      }
+      if (text.includes("FROM public.candidates") && text.includes("WHERE state = $1")) {
+        // The name lookup. Deleted and merged rows are left out only when the
+        // statement itself asks for that.
+        const liveOnly =
+          text.includes("deleted_at IS NULL") && text.includes("merged_into_candidate_id IS NULL");
+        return {
+          rows: candidates.filter(
+            (row) =>
+              row.state === values[0] &&
+              (!liveOnly || (row.deleted_at === null && row.merged_into_candidate_id === null))
+          ),
+        };
       }
       if (text.includes("FROM public.candidates")) {
         return { rows: candidates };
       }
       if (text.includes("FOR UPDATE")) {
         return { rows: terms.map((row) => ({ ...row })) };
+      }
+      if (INSERT_CANDIDATE.test(text)) {
+        return { rows: [{ id: NEW_CANDIDATE_ID }] };
       }
       if (INSERT_TERM.test(text)) {
         return { rows: [{ id: NEW_TERM_ID }] };
@@ -109,6 +158,8 @@ function fakeDatabase(input: { candidates?: FakeCandidate[]; terms?: FakeTerm[] 
     client,
     // INSERT and UPDATE statements on officeholder_terms, in the order sent.
     writes: () => queries.filter((query) => INSERT_TERM.test(query.text) || UPDATE_TERM.test(query.text)),
+    // INSERT statements on candidates, in the order sent.
+    candidateInserts: () => queries.filter((query) => INSERT_CANDIDATE.test(query.text)),
     sent: (text: string) => queries.some((query) => query.text === text),
   };
 }
@@ -128,7 +179,17 @@ describe("runManualOfficeholderRosterWrite", () => {
       inserted: 1,
       updated: 0,
       closed: 0,
-      changes: [{ seat: "seats[0]", action: "insert", candidate_id: CANDIDATE_ID, term_start: TERM_START }],
+      candidates_created: 0,
+      changes: [
+        {
+          seat: "seats[0]",
+          action: "insert",
+          candidate_id: CANDIDATE_ID,
+          candidate_action: "existing",
+          new_candidate_name: null,
+          term_start: TERM_START,
+        },
+      ],
     });
     expect(db.writes()).toHaveLength(0);
     expect(db.sent("COMMIT")).toBe(false);
@@ -161,6 +222,7 @@ describe("runManualOfficeholderRosterWrite", () => {
       SOURCE_URL,
       null,
     ]);
+    expect(db.candidateInserts()).toHaveLength(0);
     expect(db.sent("COMMIT")).toBe(true);
     expect(db.client.release).toHaveBeenCalledTimes(1);
   });
@@ -348,9 +410,319 @@ describe("runManualOfficeholderRosterWrite", () => {
       pool: db.pool,
     });
 
-    expect(result).toMatchObject({ written: true, inserted: 1, changes: [{ candidate_id: null }] });
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 1,
+      changes: [{ candidate_id: null, candidate_action: null, new_candidate_name: null }],
+    });
     const writes = db.writes();
     expect(writes).toHaveLength(1);
     expect(writes[0]?.values).toEqual([null, OFFICE_ID, DISTRICT_ID, "", TERM_START, TERM_END, true, SOURCE_URL, null]);
+  });
+
+  it("links a new_candidate to the one live candidate with the same name and creates no profile", async () => {
+    // The stored name carries a roster footnote marker; normalization ignores it.
+    const db = fakeDatabase({
+      candidates: [
+        candidate(),
+        candidate({ id: OTHER_CANDIDATE_ID, first_name: "Alex", last_name: "Rivera *", display_name: "Alex Rivera *" }),
+      ],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat()] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 1,
+      updated: 0,
+      candidates_created: 0,
+      changes: [
+        {
+          action: "insert",
+          candidate_id: OTHER_CANDIDATE_ID,
+          candidate_action: "matched",
+          new_candidate_name: "Alex Rivera",
+        },
+      ],
+    });
+    expect(db.candidateInserts()).toHaveLength(0);
+    const writes = db.writes();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.text).toMatch(INSERT_TERM);
+    expect(writes[0]?.values).toEqual([
+      OTHER_CANDIDATE_ID,
+      OFFICE_ID,
+      DISTRICT_ID,
+      "",
+      TERM_START,
+      TERM_END,
+      false,
+      SOURCE_URL,
+      null,
+    ]);
+    expect(db.sent("COMMIT")).toBe(true);
+  });
+
+  it("matches a new_candidate on display_name in either direction", async () => {
+    // The stored display_name equals the payload's first + last name.
+    const storedDisplayName = fakeDatabase({
+      candidates: [
+        candidate({ id: OTHER_CANDIDATE_ID, first_name: "Alexander", last_name: "Rivera", display_name: "Alex Rivera" }),
+      ],
+    });
+    const first = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat()] },
+      pool: storedDisplayName.pool,
+    });
+    expect(first).toMatchObject({
+      candidates_created: 0,
+      changes: [{ candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched" }],
+    });
+    expect(storedDisplayName.candidateInserts()).toHaveLength(0);
+
+    // The payload's display_name equals the stored first + last name.
+    const payloadDisplayName = fakeDatabase({
+      candidates: [candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA, display_name: "A. Rivera" })],
+    });
+    const second = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ first_name: "Alexander", display_name: "Alex Rivera" })] },
+      pool: payloadDisplayName.pool,
+    });
+    expect(second).toMatchObject({
+      candidates_created: 0,
+      changes: [{ candidate_id: OTHER_CANDIDATE_ID, candidate_action: "matched", new_candidate_name: "Alex Rivera" }],
+    });
+    expect(payloadDisplayName.candidateInserts()).toHaveLength(0);
+  });
+
+  it("fails the whole payload when a new_candidate matches two live candidates", async () => {
+    const db = fakeDatabase({
+      candidates: [
+        candidate(),
+        candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA }),
+        candidate({ id: SURVIVING_CANDIDATE_ID, ...ALEX_RIVERA }),
+      ],
+    });
+
+    await expect(
+      runManualOfficeholderRosterWrite({
+        options: options(),
+        rawPayload: { seats: [newCandidateSeat()] },
+        pool: db.pool,
+      })
+    ).rejects.toThrow(
+      `seats[0] new_candidate Alex Rivera matches more than one live candidate in ${DISTRICT_STATE} ` +
+        `(${OTHER_CANDIDATE_ID}, ${SURVIVING_CANDIDATE_ID}); put the right candidate_id in the payload`
+    );
+    expect(db.candidateInserts()).toHaveLength(0);
+    expect(db.writes()).toHaveLength(0);
+    expect(db.sent("COMMIT")).toBe(false);
+    expect(db.sent("ROLLBACK")).toBe(true);
+    expect(db.client.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates a minimal candidate when nobody matches and gives the new term that id", async () => {
+    const db = fakeDatabase();
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ party: "Dem" })] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 1,
+      updated: 0,
+      candidates_created: 1,
+      changes: [
+        {
+          action: "insert",
+          candidate_id: NEW_CANDIDATE_ID,
+          candidate_action: "created",
+          new_candidate_name: "Alex Rivera",
+        },
+      ],
+    });
+    const candidateInserts = db.candidateInserts();
+    expect(candidateInserts).toHaveLength(1);
+    expect(candidateInserts[0]?.values).toEqual([
+      "Alex",
+      "Rivera",
+      "Alex Rivera",
+      "Democratic",
+      DISTRICT_STATE,
+      JSON.stringify([NEW_CANDIDATE_SOURCE_URL]),
+    ]);
+    const writes = db.writes();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.text).toMatch(INSERT_TERM);
+    expect(writes[0]?.values).toEqual([
+      NEW_CANDIDATE_ID,
+      OFFICE_ID,
+      DISTRICT_ID,
+      "",
+      TERM_START,
+      TERM_END,
+      false,
+      SOURCE_URL,
+      null,
+    ]);
+    expect(db.sent("COMMIT")).toBe(true);
+  });
+
+  it("inserts nothing in a dry run for a new_candidate it would create", async () => {
+    const db = fakeDatabase();
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options({ write: false }),
+      rawPayload: { seats: [newCandidateSeat()] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: false,
+      inserted: 1,
+      updated: 0,
+      candidates_created: 1,
+      changes: [
+        { action: "insert", candidate_id: null, candidate_action: "created", new_candidate_name: "Alex Rivera" },
+      ],
+    });
+    expect(db.candidateInserts()).toHaveLength(0);
+    expect(db.writes()).toHaveLength(0);
+    expect(db.sent("COMMIT")).toBe(false);
+    expect(db.sent("ROLLBACK")).toBe(true);
+  });
+
+  it("keeps a would-create person apart from a stored vacancy in a dry run", async () => {
+    // Neither has a candidate id, but they are not the same holder.
+    const db = fakeDatabase({ terms: [term({ candidate_id: null })] });
+
+    await expect(
+      runManualOfficeholderRosterWrite({
+        options: options({ write: false }),
+        rawPayload: { seats: [newCandidateSeat()] },
+        pool: db.pool,
+      })
+    ).rejects.toThrow("seats[0] overlaps an existing term for the same seat");
+    expect(db.candidateInserts()).toHaveLength(0);
+    expect(db.writes()).toHaveLength(0);
+  });
+
+  it("creates one candidate for the same person on two seats", async () => {
+    const rawPayload = {
+      seats: [
+        newCandidateSeat({}, { seat_label: "Seat 1" }),
+        newCandidateSeat({ first_name: "ALEX", last_name: "rivera" }, { seat_label: "Seat 2" }),
+      ],
+    };
+
+    const db = fakeDatabase();
+    const result = await runManualOfficeholderRosterWrite({ options: options(), rawPayload, pool: db.pool });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 2,
+      candidates_created: 1,
+      changes: [
+        { seat: "seats[0]", candidate_id: NEW_CANDIDATE_ID, candidate_action: "created" },
+        { seat: "seats[1]", candidate_id: NEW_CANDIDATE_ID, candidate_action: "created" },
+      ],
+    });
+    const candidateInserts = db.candidateInserts();
+    expect(candidateInserts).toHaveLength(1);
+    // No party in the payload: stored as "Unknown".
+    expect(candidateInserts[0]?.values).toEqual([
+      "Alex",
+      "Rivera",
+      "Alex Rivera",
+      "Unknown",
+      DISTRICT_STATE,
+      JSON.stringify([NEW_CANDIDATE_SOURCE_URL]),
+    ]);
+    const writes = db.writes();
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.values.slice(0, 4)).toEqual([NEW_CANDIDATE_ID, OFFICE_ID, DISTRICT_ID, "Seat 1"]);
+    expect(writes[1]?.values.slice(0, 4)).toEqual([NEW_CANDIDATE_ID, OFFICE_ID, DISTRICT_ID, "Seat 2"]);
+
+    // The dry run plans the same single create.
+    const dry = fakeDatabase();
+    const dryResult = await runManualOfficeholderRosterWrite({
+      options: options({ write: false }),
+      rawPayload,
+      pool: dry.pool,
+    });
+    expect(dryResult).toMatchObject({
+      written: false,
+      inserted: 2,
+      candidates_created: 1,
+      changes: [
+        { candidate_id: null, candidate_action: "created" },
+        { candidate_id: null, candidate_action: "created" },
+      ],
+    });
+    expect(dry.candidateInserts()).toHaveLength(0);
+    expect(dry.writes()).toHaveLength(0);
+  });
+
+  it("matches the candidate it created when the same payload runs again and updates the term", async () => {
+    // What the first run stored: the created candidate and their term.
+    const db = fakeDatabase({
+      candidates: [candidate(), candidate({ id: NEW_CANDIDATE_ID, ...ALEX_RIVERA })],
+      terms: [term({ candidate_id: NEW_CANDIDATE_ID })],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ party: "Dem" })] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 0,
+      updated: 1,
+      closed: 0,
+      candidates_created: 0,
+      changes: [{ action: "update", candidate_id: NEW_CANDIDATE_ID, candidate_action: "matched" }],
+    });
+    expect(db.candidateInserts()).toHaveLength(0);
+    const writes = db.writes();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.text).toMatch(UPDATE_TERM);
+    expect(writes[0]?.values).toEqual([EXISTING_TERM_ID, TERM_END, SOURCE_URL, null]);
+    expect(db.sent("COMMIT")).toBe(true);
+  });
+
+  it("never matches a deleted, merged, or out-of-state candidate", async () => {
+    const db = fakeDatabase({
+      candidates: [
+        candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA, deleted_at: "2026-12-01 00:00:00+00" }),
+        candidate({ id: SURVIVING_CANDIDATE_ID, ...ALEX_RIVERA, merged_into_candidate_id: CANDIDATE_ID }),
+        candidate({ id: OUT_OF_STATE_CANDIDATE_ID, ...ALEX_RIVERA, state: "SC" }),
+      ],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat()] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      written: true,
+      inserted: 1,
+      candidates_created: 1,
+      changes: [{ candidate_id: NEW_CANDIDATE_ID, candidate_action: "created" }],
+    });
+    expect(db.candidateInserts()).toHaveLength(1);
+    expect(db.writes()[0]?.values[0]).toBe(NEW_CANDIDATE_ID);
   });
 });
