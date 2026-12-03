@@ -268,7 +268,6 @@ export function StatsPage() {
   const general = data.last_general ?? null;
   const upcomingTable = (
     <StateCountsTable
-      key="upcoming"
       heading="How many elections are coming up in each state?"
       labels={UPCOMING_COLUMNS.map((column) => column.label)}
       rows={data.states.map((state) => ({
@@ -287,7 +286,6 @@ export function StatsPage() {
   );
   const generalTable = general ? (
     <StateCountsTable
-      key="general"
       heading={`How many elections were covered in each state on ${formatElectionDate(general.election_date)}?`}
       labels={ELECTION_DAY_COLUMNS.map((column) => column.label)}
       rows={general.states.map((state) => ({
@@ -298,8 +296,8 @@ export function StatsPage() {
       totals={{ counts: ELECTION_DAY_COLUMNS.map((column) => general.totals[column.key]) }}
     />
   ) : null;
-  // The fuller table leads: upcoming before a general election, the one
-  // just held in the months after it.
+  // The page shows one set of elections, whichever is fuller: upcoming
+  // before a general election, the one just held in the months after it.
   const generalFirst = general !== null && general.totals.elections > data.totals.upcoming_elections;
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
@@ -324,11 +322,11 @@ export function StatsPage() {
       />
       <h1 className="text-title font-bold">Election coverage statistics</h1>
       <StatsCharts view={chartView(data, generalFirst)} candidateRecords={data.totals.candidate_records} />
-      {generalFirst ? [generalTable, upcomingTable] : [upcomingTable, generalTable]}
+      {generalFirst ? generalTable : upcomingTable}
       <section className="space-y-2">
         <h2 className="text-heading font-semibold">About these numbers</h2>
         <ul className="list-disc space-y-1 pl-5 text-sm text-ink-soft">
-          <li>Upcoming counts cover elections dated today or later.</li>
+          {generalFirst ? null : <li>Upcoming counts cover elections dated today or later.</li>}
           <li>A race is uncontested when every candidate on the ballot wins a seat.</li>
           <li>Judicial retention questions count as elections, but as neither contested nor uncontested.</li>
           <li>
