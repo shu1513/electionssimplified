@@ -1,12 +1,12 @@
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { Link, useLoaderData } from "react-router";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { SiteStatsCounts, SiteStatsElectionDayCounts, SiteStatsResponse } from "@voteapp/api-client";
 import { APP_NAME, formatElectionDate } from "@voteapp/api-client";
 import { JsonLdScript } from "../components/JsonLdScript";
 import { ORGANIZATION_ID } from "../components/SiteJsonLd";
 import { RouteError } from "../components/RouteError";
-import { StateBars, StatTiles } from "../components/StatsCharts";
+import { StatTiles } from "../components/StatsCharts";
 import { loadFromApi } from "../lib/loadFromApi";
 import { pageMeta, SITE_ORIGIN } from "../lib/pageMeta";
 
@@ -93,9 +93,58 @@ const ELECTION_DAY_COLUMNS: { key: keyof SiteStatsElectionDayCounts; label: stri
   { key: "other", label: "Other" },
 ];
 
-type TableRow = { state: string; name: string; counts: number[]; last?: ReactNode };
+type TableRow = { state: string; name: string; counts: number[]; last?: ReactNode; lastSort?: string | null };
 
-/** One row per state plus an "All states" total; `lastLabel` adds a trailing text column. */
+// Which column the reader sorted by: a count column (its index), the state
+// name, or the trailing text column. Null = the order the API sent.
+type SortKey = number | "state" | "last";
+type Sort = { key: SortKey; descending: boolean };
+
+function compareRows(a: TableRow, b: TableRow, sort: Sort): number {
+  if (sort.key === "last") {
+    // Rows with no date go last whichever way the column is sorted.
+    if (!a.lastSort || !b.lastSort) {
+      return a.lastSort ? -1 : b.lastSort ? 1 : a.name.localeCompare(b.name);
+    }
+  }
+  const order =
+    sort.key === "state"
+      ? a.name.localeCompare(b.name)
+      : sort.key === "last"
+        ? (a.lastSort ?? "").localeCompare(b.lastSort ?? "")
+        : (a.counts[sort.key] ?? 0) - (b.counts[sort.key] ?? 0);
+  return (sort.descending ? -order : order) || a.name.localeCompare(b.name);
+}
+
+/** A column heading that sorts the table; the chevron shows the direction. */
+function SortHeader(props: { label: string; sortKey: SortKey; sort: Sort | null; onSort: (key: SortKey) => void; className: string }) {
+  const active = props.sort?.key === props.sortKey;
+  const descending = active && props.sort?.descending === true;
+  return (
+    <th scope="col" aria-sort={active ? (descending ? "descending" : "ascending") : "none"} className={props.className}>
+      <button
+        type="button"
+        onClick={() => props.onSort(props.sortKey)}
+        className={`inline-flex items-center gap-0.5 uppercase tracking-wide hover:text-ink ${active ? "text-ink" : ""}`}
+      >
+        {props.label}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 12 12"
+          className={`h-2.5 w-2.5 shrink-0 ${active ? "" : "opacity-40"} ${active && !descending ? "rotate-180" : ""}`}
+        >
+          <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+    </th>
+  );
+}
+
+/**
+ * One row per state plus an "All states" total; `lastLabel` adds a trailing
+ * text column. Every heading sorts the rows: counts largest first, then
+ * smallest first on a second click. The total row stays at the bottom.
+ */
 function StateCountsTable(props: {
   heading: string;
   labels: string[];
@@ -103,6 +152,12 @@ function StateCountsTable(props: {
   totals: { counts: number[]; last?: ReactNode };
   lastLabel?: string;
 }) {
+  const [sort, setSort] = useState<Sort | null>(null);
+  const onSort = (key: SortKey) =>
+    setSort((current) =>
+      current?.key === key ? { key, descending: !current.descending } : { key, descending: typeof key === "number" }
+    );
+  const rows = sort ? [...props.rows].sort((a, b) => compareRows(a, b, sort)) : props.rows;
   return (
     <section className="space-y-2">
       <h2 className="text-heading font-semibold">{props.heading}</h2>
@@ -110,17 +165,17 @@ function StateCountsTable(props: {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-ink-soft">
-              <th scope="col" className="py-2 pr-3">State</th>
-              {props.labels.map((label) => (
-                <th key={label} scope="col" className="py-2 pr-3 text-right">
-                  {label}
-                </th>
+              <SortHeader label="State" sortKey="state" sort={sort} onSort={onSort} className="py-2 pr-3" />
+              {props.labels.map((label, index) => (
+                <SortHeader key={label} label={label} sortKey={index} sort={sort} onSort={onSort} className="py-2 pr-3 text-right" />
               ))}
-              {props.lastLabel ? <th scope="col" className="py-2">{props.lastLabel}</th> : null}
+              {props.lastLabel ? (
+                <SortHeader label={props.lastLabel} sortKey="last" sort={sort} onSort={onSort} className="py-2" />
+              ) : null}
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
-            {props.rows.map((row) => (
+            {rows.map((row) => (
               <tr key={row.state}>
                 <th scope="row" className="py-2 pr-3 text-left font-normal">
                   <Link to={`/browse/${row.state.toLowerCase()}`} className="text-navy underline hover:text-ink">
@@ -155,16 +210,13 @@ function StateCountsTable(props: {
 
 const dateOrDash = (date: string | null) => (date ? formatElectionDate(date) : "—");
 
-// The charts draw one set of elections: the general election just held, or
+// The headline tiles count one set of elections: the general election just held, or
 // everything upcoming — whichever the page leads with.
 type ChartView = {
   heading: string;
   states: number;
   counts: SiteStatsElectionDayCounts;
-  byState: { state: string; name: string; value: number }[];
 };
-
-const TOP_STATES = 15;
 
 function chartView(data: SiteStatsResponse, generalFirst: boolean): ChartView {
   const general = data.last_general;
@@ -173,7 +225,6 @@ function chartView(data: SiteStatsResponse, generalFirst: boolean): ChartView {
       heading: `The ${formatElectionDate(general.election_date)} general election in numbers`,
       states: general.totals.states,
       counts: general.totals,
-      byState: general.states.map((state) => ({ state: state.state, name: state.name, value: state.elections })),
     };
   }
   const t = data.totals;
@@ -190,29 +241,11 @@ function chartView(data: SiteStatsResponse, generalFirst: boolean): ChartView {
       republican: t.upcoming_republican,
       other: t.upcoming_other,
     },
-    byState: data.states.map((state) => ({ state: state.state, name: state.name, value: state.upcoming_elections })),
   };
-}
-
-// One short line under the title: when the numbers were computed and what
-// is next on the calendar.
-function updatedLine(data: SiteStatsResponse, generalFirst: boolean): string {
-  const updated = `Updated ${formatElectionDate(data.as_of)}.`;
-  const next = data.totals.next_election_date;
-  if (!next) {
-    return updated;
-  }
-  return generalFirst
-    ? `${updated} ${n(data.totals.upcoming_elections)} elections are coming up; the next is ${formatElectionDate(next)}.`
-    : `${updated} The next election day on file is ${formatElectionDate(next)}.`;
 }
 
 function StatsCharts({ view, candidateRecords }: { view: ChartView; candidateRecords: number }) {
   const c = view.counts;
-  const topStates = view.byState
-    .filter((state) => state.value > 0)
-    .sort((a, b) => b.value - a.value)
-    .slice(0, TOP_STATES);
   return (
     <section className="space-y-5">
       <h2 className="text-heading font-semibold">{view.heading}</h2>
@@ -225,10 +258,6 @@ function StatsCharts({ view, candidateRecords }: { view: ChartView; candidateRec
           { label: "Sourced records", value: candidateRecords },
         ]}
       />
-      <div className="space-y-2">
-        <h3 className="font-semibold text-ink">Which states have the most elections?</h3>
-        <StateBars rows={topStates} />
-      </div>
     </section>
   );
 }
@@ -247,6 +276,7 @@ export function StatsPage() {
         name: state.name,
         counts: UPCOMING_COLUMNS.map((column) => Number(state[column.key] ?? 0)),
         last: dateOrDash(state.next_election_date),
+        lastSort: state.next_election_date,
       }))}
       totals={{
         counts: UPCOMING_COLUMNS.map((column) => Number(data.totals[column.key] ?? 0)),
@@ -292,13 +322,7 @@ export function StatsPage() {
           ],
         }}
       />
-      <div>
-        <h1 className="text-title font-bold">Election coverage statistics</h1>
-        <p className="mt-2 text-body text-ink">
-          How many elections, ballot measures, and candidates {APP_NAME} covers in each state.
-        </p>
-        <p className="mt-1 text-sm text-ink-soft">{updatedLine(data, generalFirst)}</p>
-      </div>
+      <h1 className="text-title font-bold">Election coverage statistics</h1>
       <StatsCharts view={chartView(data, generalFirst)} candidateRecords={data.totals.candidate_records} />
       {generalFirst ? [generalTable, upcomingTable] : [upcomingTable, generalTable]}
       <section className="space-y-2">
@@ -308,8 +332,8 @@ export function StatsPage() {
           <li>A race is uncontested when every candidate on the ballot wins a seat.</li>
           <li>Judicial retention questions count as elections, but as neither contested nor uncontested.</li>
           <li>
-            Free to reuse with credit to {APP_NAME} and a link to this page. Also available as JSON at{" "}
-            <code>/api/stats</code>.
+            You may reuse these numbers if you credit {APP_NAME} and link to this page. Developers can get the
+            same data at <code>/api/stats</code>.
           </li>
           <li>
             How the data is gathered:{" "}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { SiteStatsResponse } from "@voteapp/api-client";
 import { StatsPage, ErrorBoundary, meta, statsAnswerText } from "./StatsPage";
 import { renderRoutes } from "../test/render";
@@ -79,13 +80,11 @@ describe("StatsPage", () => {
         "The site holds 12,345 sourced candidate records. The next election day on file is October 6, 2026."
     );
     expect(screen.queryByText(/Of the 40 office races/)).not.toBeInTheDocument();
-    expect(screen.getByText("How many elections, ballot measures, and candidates Elections Simplified covers in each state.")).toBeInTheDocument();
-    expect(screen.getByText("Updated September 24, 2026. The next election day on file is October 6, 2026.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "About these numbers" })).toBeInTheDocument();
-    // Each state links to its browse page from the ranked bars and from the table.
-    for (const link of screen.getAllByRole("link", { name: "Kentucky" })) {
-      expect(link).toHaveAttribute("href", "/browse/ky");
-    }
+    expect(
+      screen.getByText(/You may reuse these numbers if you credit Elections Simplified and link to this page\. Developers can get the same data at/)
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Kentucky" })).toHaveAttribute("href", "/browse/ky");
     expect(screen.getByRole("row", { name: /All states/ })).toHaveTextContent("44");
     // An API without the last-general block charts and tabulates upcoming elections alone.
     expect(screen.getByRole("heading", { name: "Upcoming elections in numbers" })).toBeInTheDocument();
@@ -134,10 +133,25 @@ describe("StatsPage", () => {
       "How many elections are coming up in each state?",
       "About these numbers",
     ]);
-    expect(screen.getByText("Updated December 3, 2026. 3 elections are coming up; the next is October 6, 2026.")).toBeInTheDocument();
-    // The ranked bars draw the same election the page leads with.
-    const ranked = screen.getAllByRole("listitem").filter((item) => /Kentucky|Alaska/.test(item.textContent ?? ""));
-    expect(ranked.map((item) => item.textContent)).toEqual(["Kentucky31,000", "Alaska851"]);
+
+    // Every column heading sorts its table: counts largest first, then
+    // smallest first on a second click. "All states" stays at the bottom.
+    const table = screen.getAllByRole("table")[0]!;
+    const stateOrder = () =>
+      within(table)
+        .getAllByRole("rowheader")
+        .map((cell) => cell.textContent);
+    expect(stateOrder()).toEqual(["Alaska", "Kentucky", "All states"]);
+    const user = userEvent.setup();
+    await user.click(within(table).getByRole("button", { name: "Elections" }));
+    expect(stateOrder()).toEqual(["Kentucky", "Alaska", "All states"]);
+    expect(within(table).getByRole("columnheader", { name: "Elections" })).toHaveAttribute("aria-sort", "descending");
+    await user.click(within(table).getByRole("button", { name: "Elections" }));
+    expect(stateOrder()).toEqual(["Alaska", "Kentucky", "All states"]);
+    expect(within(table).getByRole("columnheader", { name: "Elections" })).toHaveAttribute("aria-sort", "ascending");
+    await user.click(within(table).getByRole("button", { name: "State" }));
+    await user.click(within(table).getByRole("button", { name: "State" }));
+    expect(stateOrder()).toEqual(["Kentucky", "Alaska", "All states"]);
     const totals = screen.getAllByRole("row", { name: /All states/ });
     expect(totals).toHaveLength(2);
     expect(totals[0]).toHaveTextContent("31,851");
