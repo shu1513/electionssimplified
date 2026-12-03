@@ -194,19 +194,6 @@ function chartView(data: SiteStatsResponse, generalFirst: boolean): ChartView {
   };
 }
 
-// One short line under the title: when the numbers were computed and what
-// is next on the calendar.
-function updatedLine(data: SiteStatsResponse, generalFirst: boolean): string {
-  const updated = `Updated ${formatElectionDate(data.as_of)}.`;
-  const next = data.totals.next_election_date;
-  if (!next) {
-    return updated;
-  }
-  return generalFirst
-    ? `${updated} ${n(data.totals.upcoming_elections)} elections are coming up; the next is ${formatElectionDate(next)}.`
-    : `${updated} The next election day on file is ${formatElectionDate(next)}.`;
-}
-
 function StatsCharts({ view, candidateRecords }: { view: ChartView; candidateRecords: number }) {
   const c = view.counts;
   const topStates = view.byState
@@ -292,13 +279,7 @@ export function StatsPage() {
           ],
         }}
       />
-      <div>
-        <h1 className="text-title font-bold">Election coverage statistics</h1>
-        <p className="mt-2 text-body text-ink">
-          How many elections, ballot measures, and candidates {APP_NAME} covers in each state.
-        </p>
-        <p className="mt-1 text-sm text-ink-soft">{updatedLine(data, generalFirst)}</p>
-      </div>
+      <h1 className="text-title font-bold">Election coverage statistics</h1>
       <StatsCharts view={chartView(data, generalFirst)} candidateRecords={data.totals.candidate_records} />
       {generalFirst ? [generalTable, upcomingTable] : [upcomingTable, generalTable]}
       <section className="space-y-2">
@@ -308,8 +289,8 @@ export function StatsPage() {
           <li>A race is uncontested when every candidate on the ballot wins a seat.</li>
           <li>Judicial retention questions count as elections, but as neither contested nor uncontested.</li>
           <li>
-            Free to reuse with credit to {APP_NAME} and a link to this page. Also available as JSON at{" "}
-            <code>/api/stats</code>.
+            You may reuse these numbers if you credit {APP_NAME} and link to this page. Developers can get the
+            same data at <code>/api/stats</code>.
           </li>
           <li>
             How the data is gathered:{" "}

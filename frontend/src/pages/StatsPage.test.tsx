@@ -79,9 +79,10 @@ describe("StatsPage", () => {
         "The site holds 12,345 sourced candidate records. The next election day on file is October 6, 2026."
     );
     expect(screen.queryByText(/Of the 40 office races/)).not.toBeInTheDocument();
-    expect(screen.getByText("How many elections, ballot measures, and candidates Elections Simplified covers in each state.")).toBeInTheDocument();
-    expect(screen.getByText("Updated September 24, 2026. The next election day on file is October 6, 2026.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "About these numbers" })).toBeInTheDocument();
+    expect(
+      screen.getByText(/You may reuse these numbers if you credit Elections Simplified and link to this page\. Developers can get the same data at/)
+    ).toBeInTheDocument();
     // Each state links to its browse page from the ranked bars and from the table.
     for (const link of screen.getAllByRole("link", { name: "Kentucky" })) {
       expect(link).toHaveAttribute("href", "/browse/ky");
@@ -134,7 +135,6 @@ describe("StatsPage", () => {
       "How many elections are coming up in each state?",
       "About these numbers",
     ]);
-    expect(screen.getByText("Updated December 3, 2026. 3 elections are coming up; the next is October 6, 2026.")).toBeInTheDocument();
     // The ranked bars draw the same election the page leads with.
     const ranked = screen.getAllByRole("listitem").filter((item) => /Kentucky|Alaska/.test(item.textContent ?? ""));
     expect(ranked.map((item) => item.textContent)).toEqual(["Kentucky31,000", "Alaska851"]);
