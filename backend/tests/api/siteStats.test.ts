@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createCachedSiteStats, getSiteStats } from "../../src/api/siteStats.js";
+import {
+  createCachedSiteStats,
+  federalGeneralElectionDate,
+  getSiteStats,
+  lastFederalGeneralElectionDate,
+} from "../../src/api/siteStats.js";
 
 const AGGREGATES = {
   rows: [
@@ -42,7 +47,9 @@ describe("site stats", () => {
       .mockResolvedValueOnce(AGGREGATES)
       .mockResolvedValueOnce(OFFICE_RACES)
       .mockResolvedValueOnce(PARTIES)
-      .mockResolvedValueOnce(RECORDS);
+      .mockResolvedValueOnce(RECORDS)
+      // The three last-general queries find nothing for that day.
+      .mockResolvedValue({ rows: [] });
 
     const result = await getSiteStats({ query }, () => new Date("2026-09-24T18:00:00Z"));
 
@@ -98,6 +105,73 @@ describe("site stats", () => {
     expect(query.mock.calls[1]?.[0]).toContain("s.item_type = 'candidate_roster'");
     expect(query.mock.calls[1]?.[0]).toMatch(/GREATEST\(\s*\(\s*SELECT COUNT\(\*\)::int/);
     expect(query.mock.calls[2]?.[0]).toContain("ce.status <> 'withdrawn'");
+    // No elections on file for the last general election day: no block.
+    expect(result.last_general).toBeNull();
+  });
+
+  it("counts the last general election day the same way, for the months when little is upcoming", async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce(RECORDS)
+      .mockResolvedValueOnce({
+        rows: [
+          { state: "AK", elections: "4", measures: "1" },
+          { state: "KY", elections: "40", measures: "3" },
+          { state: "ZZ", elections: "1", measures: "0" },
+        ],
+      })
+      .mockResolvedValueOnce(OFFICE_RACES)
+      .mockResolvedValueOnce(PARTIES);
+
+    const result = await getSiteStats({ query }, () => new Date("2026-12-03T18:00:00Z"));
+
+    expect(result.totals.upcoming_elections).toBe(0);
+    expect(result.last_general).toEqual({
+      election_date: "2026-11-03",
+      totals: {
+        states: 2,
+        elections: 44,
+        contested: 3,
+        uncontested: 2,
+        measures: 4,
+        candidates: 70,
+        democratic: 30,
+        republican: 35,
+        other: 5,
+      },
+      states: [
+        { state: "AK", name: "Alaska", elections: 4, contested: 1, uncontested: 0, measures: 1, candidates: 0, democratic: 0, republican: 0, other: 0 },
+        { state: "KY", name: "Kentucky", elections: 40, contested: 2, uncontested: 2, measures: 3, candidates: 70, democratic: 30, republican: 35, other: 5 },
+      ],
+    });
+    // All three queries are pinned to that one day, and keep the same
+    // roster and withdrawal rules as the upcoming counts.
+    expect(query.mock.calls[4]?.[1]).toEqual(["2026-11-03"]);
+    expect(query.mock.calls[5]?.[0]).toContain("e.election_date = $1::date");
+    expect(query.mock.calls[5]?.[0]).toContain("s.item_type = 'candidate_roster'");
+    expect(query.mock.calls[5]?.[1]).toEqual(["2026-11-03"]);
+    expect(query.mock.calls[6]?.[0]).toContain("e.election_date = $3::date");
+    expect(query.mock.calls[6]?.[0]).toContain("ce.status <> 'withdrawn'");
+    expect(query.mock.calls[6]?.[1]?.[2]).toBe("2026-11-03");
+  });
+
+  it("finds federal general election day: the Tuesday after the first Monday of November", () => {
+    expect(federalGeneralElectionDate(2020)).toBe("2020-11-03");
+    expect(federalGeneralElectionDate(2022)).toBe("2022-11-08");
+    expect(federalGeneralElectionDate(2024)).toBe("2024-11-05");
+    expect(federalGeneralElectionDate(2026)).toBe("2026-11-03");
+    expect(federalGeneralElectionDate(2028)).toBe("2028-11-07");
+  });
+
+  it("picks the last general election day already past; election day itself is still upcoming", () => {
+    expect(lastFederalGeneralElectionDate("2026-11-02")).toBe("2024-11-05");
+    expect(lastFederalGeneralElectionDate("2026-11-03")).toBe("2024-11-05");
+    expect(lastFederalGeneralElectionDate("2026-11-04")).toBe("2026-11-03");
+    expect(lastFederalGeneralElectionDate("2027-06-01")).toBe("2026-11-03");
+    expect(lastFederalGeneralElectionDate("2028-01-15")).toBe("2026-11-03");
   });
 
   it("caches for the TTL, shares one in-flight load, and serves stale to every waiter when a refresh fails", async () => {
@@ -108,12 +182,12 @@ describe("site stats", () => {
 
     const [first, second] = await Promise.all([cached(), cached()]);
     expect(first).toBe(second);
-    // Four queries for one load, not eight.
-    expect(query).toHaveBeenCalledTimes(4);
+    // Seven queries for one load, not fourteen.
+    expect(query).toHaveBeenCalledTimes(7);
 
     clock += 500;
     await cached();
-    expect(query).toHaveBeenCalledTimes(4);
+    expect(query).toHaveBeenCalledTimes(7);
 
     // Past the TTL the refresh fails: both concurrent callers get the last
     // good result, not only the one that started the refresh.

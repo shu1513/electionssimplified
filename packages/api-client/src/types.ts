@@ -1056,11 +1056,38 @@ export type SiteStatsCounts = {
 
 export type SiteStatsState = SiteStatsCounts & { state: string; name: string };
 
+/** The upcoming counts, for one past election day. */
+export type SiteStatsElectionDayCounts = {
+  elections: number;
+  contested: number;
+  uncontested: number;
+  measures: number;
+  candidates: number;
+  democratic: number;
+  republican: number;
+  other: number;
+};
+
+export type SiteStatsElectionDayState = SiteStatsElectionDayCounts & { state: string; name: string };
+
+export type SiteStatsLastGeneral = {
+  /** The federal general election day the counts are for, YYYY-MM-DD. */
+  election_date: string;
+  /** `states` counts the states with at least one election that day. */
+  totals: SiteStatsElectionDayCounts & { states: number };
+  states: SiteStatsElectionDayState[];
+};
+
 export type SiteStatsResponse = {
   /** YYYY-MM-DD the numbers were computed. */
   as_of: string;
   totals: SiteStatsCounts & { states: number; candidate_records: number };
   states: SiteStatsState[];
+  /**
+   * Coverage of the most recent federal general election already past.
+   * Null when the site holds none; absent from an API older than this field.
+   */
+  last_general?: SiteStatsLastGeneral | null;
 };
 
 export type ContentReportEntityType = "candidate" | "candidate_record" | "election" | "ballot_measure";
