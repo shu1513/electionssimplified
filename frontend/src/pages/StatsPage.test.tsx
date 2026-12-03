@@ -80,6 +80,8 @@ describe("StatsPage", () => {
         "The site holds 12,345 sourced candidate records. The next election day on file is October 6, 2026."
     );
     expect(screen.queryByText(/Of the 40 office races/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "How many elections are coming up in each state?" })).toBeInTheDocument();
+    expect(screen.getByText("Upcoming counts cover elections dated today or later.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "About these numbers" })).toBeInTheDocument();
     expect(
       screen.getByText(/You may reuse these numbers if you credit Elections Simplified and link to this page\. Developers can get the same data at/)
@@ -130,13 +132,14 @@ describe("StatsPage", () => {
     expect(sections).toEqual([
       "The November 3, 2026 general election in numbers",
       "How many elections were covered in each state on November 3, 2026?",
-      "How many elections are coming up in each state?",
       "About these numbers",
     ]);
+    // Only the fuller set is tabulated, and the note about upcoming counts goes with it.
+    expect(screen.queryByText("Upcoming counts cover elections dated today or later.")).not.toBeInTheDocument();
 
     // Every column heading sorts its table: counts largest first, then
     // smallest first on a second click. "All states" stays at the bottom.
-    const table = screen.getAllByRole("table")[0]!;
+    const table = screen.getByRole("table");
     const stateOrder = () =>
       within(table)
         .getAllByRole("rowheader")
@@ -152,10 +155,8 @@ describe("StatsPage", () => {
     await user.click(within(table).getByRole("button", { name: "State" }));
     await user.click(within(table).getByRole("button", { name: "State" }));
     expect(stateOrder()).toEqual(["Kentucky", "Alaska", "All states"]);
-    const totals = screen.getAllByRole("row", { name: /All states/ });
-    expect(totals).toHaveLength(2);
-    expect(totals[0]).toHaveTextContent("31,851");
-    expect(screen.getAllByRole("link", { name: "Kentucky" })[0]).toHaveAttribute("href", "/browse/ky");
+    expect(screen.getByRole("row", { name: /All states/ })).toHaveTextContent("31,851");
+    expect(screen.getByRole("link", { name: "Kentucky" })).toHaveAttribute("href", "/browse/ky");
   });
 
   it("uses the answer paragraph as the search description", () => {
