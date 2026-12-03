@@ -71,16 +71,25 @@ describe("StatsPage", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Election coverage statistics" })).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "As of September 24, 2026, Elections Simplified covers 44 upcoming elections in 14 districts across 2 states, including 4 ballot measures. " +
-          "Of the 40 office races with a known candidate list, 12 (30%) are uncontested. " +
-          "70 candidates are running: 30 Democrats, 35 Republicans, and 5 independents, minor-party, or nonpartisan candidates. " +
-          "The site holds 12,345 sourced candidate records. The next election day on file is October 6, 2026."
-      )
-    ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Kentucky" })).toHaveAttribute("href", "/browse/ky");
+    // The full paragraph is for search engines; the page shows a short lead.
+    expect(statsAnswerText(STATS)).toBe(
+      "As of September 24, 2026, Elections Simplified covers 44 upcoming elections in 14 districts across 2 states, including 4 ballot measures. " +
+        "Of the 40 office races with a known candidate list, 12 (30%) are uncontested. " +
+        "70 candidates are running: 30 Democrats, 35 Republicans, and 5 independents, minor-party, or nonpartisan candidates. " +
+        "The site holds 12,345 sourced candidate records. The next election day on file is October 6, 2026."
+    );
+    expect(screen.queryByText(/Of the 40 office races/)).not.toBeInTheDocument();
+    expect(screen.getByText("How many elections, ballot measures, and candidates Elections Simplified covers in each state.")).toBeInTheDocument();
+    expect(screen.getByText("Updated September 24, 2026. The next election day on file is October 6, 2026.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "About these numbers" })).toBeInTheDocument();
+    // Each state links to its browse page from the ranked bars and from the table.
+    for (const link of screen.getAllByRole("link", { name: "Kentucky" })) {
+      expect(link).toHaveAttribute("href", "/browse/ky");
+    }
     expect(screen.getByRole("row", { name: /All states/ })).toHaveTextContent("44");
+    // An API without the last-general block charts and tabulates upcoming elections alone.
+    expect(screen.getByRole("heading", { name: "Upcoming elections in numbers" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /were covered in each state/ })).not.toBeInTheDocument();
 
     const script = document.querySelector('script[type="application/ld+json"]');
     const dataset = JSON.parse(script!.textContent ?? "{}");
@@ -89,6 +98,50 @@ describe("StatsPage", () => {
       dateModified: "2026-09-24",
       distribution: [{ "@type": "DataDownload", encodingFormat: "application/json", contentUrl: "https://electionssimplified.com/api/stats" }],
     });
+  });
+
+  it("shows the last general election, and leads with it once little is upcoming", async () => {
+    const afterElection: SiteStatsResponse = {
+      ...STATS,
+      as_of: "2026-12-03",
+      totals: { ...STATS.totals, upcoming_elections: 3 },
+      last_general: {
+        election_date: "2026-11-03",
+        totals: { states: 2, elections: 31851, contested: 900, uncontested: 400, measures: 150, candidates: 2500, democratic: 1000, republican: 1100, other: 400 },
+        states: [
+          { state: "AK", name: "Alaska", elections: 851, contested: 100, uncontested: 50, measures: 10, candidates: 500, democratic: 200, republican: 250, other: 50 },
+          { state: "KY", name: "Kentucky", elections: 31000, contested: 800, uncontested: 350, measures: 140, candidates: 2000, democratic: 800, republican: 850, other: 350 },
+        ],
+      },
+    };
+    stubApiRoutes({ ...ANONYMOUS });
+    renderRoutes(
+      [
+        { path: "/stats", element: <StatsPage />, errorElement: <ErrorBoundary />, hydrateFallbackElement: <p />, loader: () => afterElection },
+        { path: "/browse/:state", element: <p /> },
+      ],
+      "/stats"
+    );
+
+    await screen.findByRole("heading", { name: "Election coverage statistics" });
+    expect(statsAnswerText(afterElection)).toContain(
+      "For the general election on November 3, 2026, it covered 31,851 elections in 2 states, including 150 ballot measures and 2,500 candidates."
+    );
+    const sections = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+    expect(sections).toEqual([
+      "The November 3, 2026 general election in numbers",
+      "How many elections were covered in each state on November 3, 2026?",
+      "How many elections are coming up in each state?",
+      "About these numbers",
+    ]);
+    expect(screen.getByText("Updated December 3, 2026. 3 elections are coming up; the next is October 6, 2026.")).toBeInTheDocument();
+    // The ranked bars draw the same election the page leads with.
+    const ranked = screen.getAllByRole("listitem").filter((item) => /Kentucky|Alaska/.test(item.textContent ?? ""));
+    expect(ranked.map((item) => item.textContent)).toEqual(["Kentucky31,000", "Alaska851"]);
+    const totals = screen.getAllByRole("row", { name: /All states/ });
+    expect(totals).toHaveLength(2);
+    expect(totals[0]).toHaveTextContent("31,851");
+    expect(screen.getAllByRole("link", { name: "Kentucky" })[0]).toHaveAttribute("href", "/browse/ky");
   });
 
   it("uses the answer paragraph as the search description", () => {
