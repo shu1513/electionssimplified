@@ -83,9 +83,8 @@ describe("StatsPage", () => {
     expect(screen.getByRole("heading", { name: "How many elections are coming up in each state?" })).toBeInTheDocument();
     expect(screen.getByText("Upcoming counts cover elections dated today or later.")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "About these numbers" })).toBeInTheDocument();
-    expect(
-      screen.getByText(/You may reuse these numbers if you credit Elections Simplified and link to this page\. Developers can get the same data at/)
-    ).toBeInTheDocument();
+    expect(screen.getByText("You may reuse these numbers if you credit Elections Simplified and link to this page.")).toBeInTheDocument();
+    expect(screen.queryByText(/Developers can get the same data/)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Kentucky" })).toHaveAttribute("href", "/browse/ky");
     expect(screen.getByRole("row", { name: /All states/ })).toHaveTextContent("44");
     // An API without the last-general block charts and tabulates upcoming elections alone.

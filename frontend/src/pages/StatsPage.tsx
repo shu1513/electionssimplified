@@ -329,10 +329,7 @@ export function StatsPage() {
           {generalFirst ? null : <li>Upcoming counts cover elections dated today or later.</li>}
           <li>A race is uncontested when every candidate on the ballot wins a seat.</li>
           <li>Judicial retention questions count as elections, but as neither contested nor uncontested.</li>
-          <li>
-            You may reuse these numbers if you credit {APP_NAME} and link to this page. Developers can get the
-            same data at <code>/api/stats</code>.
-          </li>
+          <li>You may reuse these numbers if you credit {APP_NAME} and link to this page.</li>
           <li>
             How the data is gathered:{" "}
             <Link to="/methodology" className="underline hover:text-ink">
