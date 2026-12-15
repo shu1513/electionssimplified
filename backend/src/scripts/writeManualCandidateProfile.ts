@@ -36,6 +36,7 @@ import {
   resolveStoredCandidateParty,
   type OverwritableProfileField,
 } from "../pipeline/candidates/candidateProfileIdentity.js";
+import { canonicalizeParty } from "../pipeline/candidates/candidatePartyCanonicalization.js";
 import {
   findTicketLeadCandidateIdByDisplayName,
   setCandidateElectionRunningMate,
@@ -88,10 +89,11 @@ function toReason(error: unknown): string {
 function usage(): string {
   return [
     "Usage:",
-    "  npm run manual:candidate-profile:write -- --election-id uuid --file profile.json [--roster-index n] [--running-mate-of \"Lead Ballot Name\"] [--run-id id] [--is-incumbent true|false] [--emit-record-draft] [--emit-finance-sync] [--allow-no-hard-identifier] [--strict-quality-gate] [--confirmed-gap id] [--replace-profile-fields f1,f2] [--clear-profile-fields f1,f2] [--repair-report-file file] [--dry-run]",
+    "  npm run manual:candidate-profile:write -- --election-id uuid --file profile.json [--existing-candidate-id uuid] [--roster-index n] [--running-mate-of \"Lead Ballot Name\"] [--run-id id] [--is-incumbent true|false] [--emit-record-draft] [--emit-finance-sync] [--allow-no-hard-identifier] [--strict-quality-gate] [--confirmed-gap id] [--replace-profile-fields f1,f2] [--clear-profile-fields f1,f2] [--repair-report-file file] [--dry-run]",
     "",
     "Payload must match CandidateProfilePayload (has_held_public_office true|false|null is required: has this person EVER held elected or appointed public office? Answer true/false only from a cited source that carries office history; null means every cited source is silent on it). Stored candidates.has_held_public_office fills only when NULL; pass --replace-profile-fields has_held_public_office to correct a stale stored value — with a payload null, this retracts a false that was asserted from office-history-silent sources.",
     "On a matched existing candidate, profile_sources becomes the UNION of stored + payload sources (stored facts keep their provenance); pass --replace-profile-fields profile_sources to swap in exactly the payload's list (cleanup of dead/disallowed stored URLs).",
+    "With --existing-candidate-id, update only a live candidate whose identity matches the staged roster and whose officeholder term matches the historical statewide general. This mode never creates a candidate.",
     "With --running-mate-of, the profile is written as the joint-ticket running mate: the candidate is created/matched normally, then linked via candidate_elections.running_mate_candidate_id on the ticket lead's row instead of getting an own candidate_elections row. Write the ticket lead's profile first.",
   ].join("\n");
 }
@@ -265,6 +267,7 @@ async function loadRosterIdentityHints(input: {
   rosterIndex: number | null;
   allowFecIds: boolean;
   requireFecIds: boolean;
+  verifyMateOf?: string;
 }): Promise<RosterIdentityHints | null> {
   const result = await input.pool.query<{ payload: unknown }>(
     `
@@ -298,7 +301,7 @@ async function loadRosterIdentityHints(input: {
   }
   const rawCandidates = (row.payload as { candidates: unknown[] }).candidates;
 
-  const candidates = parsed.payload.candidates.map((candidate, index) => {
+  const candidates = parsed.payload.candidates.flatMap((candidate, index) => {
     // Parsed candidates may be a filtered subset of the raw rows (federal
     // no-FEC-ID policy), so raw hints must come from the original row position.
     const rawIndex = parsed.keptCandidateIndexes[index] ?? index;
@@ -310,7 +313,20 @@ async function loadRosterIdentityHints(input: {
       Number.isInteger(rawObject.roster_index) && Number(rawObject.roster_index) >= 0
         ? Number(rawObject.roster_index)
         : rawIndex;
-    return {
+    if (input.verifyMateOf) {
+      const mate = candidate.running_mate;
+      if (!mate || !displayNamesReferToSameCandidate(candidate.display_name, input.verifyMateOf)) {
+        return [];
+      }
+      return [{
+        rosterIndex,
+        displayName: mate.display_name,
+        party: mate.party ?? candidate.party,
+        fecIds: [],
+        stateFilingIds: [],
+      } satisfies RosterIdentityHints];
+    }
+    return [{
       rosterIndex,
       displayName: candidate.display_name,
       fecIds: normalizeStringArray(candidate.fec_ids),
@@ -318,7 +334,7 @@ async function loadRosterIdentityHints(input: {
       ...(candidate.party ? { party: candidate.party } : {}),
       ...(candidate.is_incumbent !== undefined ? { isIncumbent: candidate.is_incumbent } : {}),
       ...(candidate.no_fec_id_exception ? { noFecIdException: candidate.no_fec_id_exception } : {}),
-    } satisfies RosterIdentityHints;
+    } satisfies RosterIdentityHints];
   });
 
   if (input.rosterIndex !== null) {
@@ -344,6 +360,52 @@ async function loadRosterIdentityHints(input: {
     );
   }
   return matches[0]!;
+}
+
+async function verifyExistingOfficeholder(
+  db: Pick<PoolClient, "query">,
+  input: {
+    candidateId: string;
+    election: ElectionContextRow;
+    profile: CandidateProfilePayload;
+    party: string | undefined;
+    runningMateOf: string | null;
+  }
+): Promise<void> {
+  const { candidateId, election, profile, party, runningMateOf } = input;
+  const result = await db.query<{
+    display_name: string | null;
+    first_name: string;
+    last_name: string;
+    party: string;
+  }>(
+    `SELECT c.display_name, c.first_name, c.last_name, c.party
+     FROM public.candidates c
+     WHERE c.id = $1::uuid AND c.state = $2
+       AND c.deleted_at IS NULL AND c.merged_into_candidate_id IS NULL
+       AND EXISTS (
+         SELECT 1
+         FROM public.officeholder_terms term
+         JOIN public.elections e ON e.id = $3::uuid AND e.district_id = term.district_id
+         JOIN public.offices o ON o.id = term.office_id
+         WHERE term.candidate_id = c.id AND term.term_end >= e.election_date
+           AND (($4::boolean AND o.canonical_name = 'Lieutenant Governor')
+             OR (NOT $4::boolean AND term.office_id = e.office_id))
+       )`,
+    [candidateId, election.state, election.election_id, Boolean(runningMateOf)]
+  );
+  const candidate = result.rows[0];
+  if (!candidate) {
+    throw new Error("The existing candidate must be live in the election's state and have a matching officeholder term.");
+  }
+
+  const normalize = (name: string) => normalizeCandidateName(name.normalize("NFKD").replace(/\p{M}/gu, ""));
+  const nameMatches = normalize(candidate.display_name ?? "") === normalize(profile.display_name)
+    || (normalize(candidate.first_name) === normalize(profile.first_name)
+      && normalize(candidate.last_name) === normalize(profile.last_name));
+  if (!nameMatches || (party && canonicalizeParty(candidate.party) !== canonicalizeParty(party))) {
+    throw new Error("The existing candidate's name and party must match the source-backed roster profile.");
+  }
 }
 
 export function applyRegularElectionProfileContext(input: {
@@ -588,11 +650,15 @@ async function writeProfileRepairReport(input: {
 }
 
 async function main(): Promise<void> {
-  assertKnownCliFlags("manual:candidate-profile:write", process.argv.slice(2), [{ name: "--election-id", value: "space" }, { name: "--file", value: "space" }, { name: "--roster-index", value: "space" }, { name: "--running-mate-of", value: "space" }, { name: "--run-id", value: "space" }, { name: "--is-incumbent", value: "space" }, { name: "--confirmed-gap", value: "space" }, { name: "--replace-profile-fields", value: "space" }, { name: "--clear-profile-fields", value: "space" }, { name: "--repair-report-file", value: "space" }, { name: "--emit-record-draft", value: "none" }, { name: "--emit-finance-sync", value: "none" }, { name: "--allow-no-hard-identifier", value: "none" }, { name: "--strict-quality-gate", value: "none" }, { name: "--dry-run", value: "none" }]);
+  assertKnownCliFlags("manual:candidate-profile:write", process.argv.slice(2), [{ name: "--election-id", value: "space" }, { name: "--file", value: "space" }, { name: "--existing-candidate-id", value: "space" }, { name: "--roster-index", value: "space" }, { name: "--running-mate-of", value: "space" }, { name: "--run-id", value: "space" }, { name: "--is-incumbent", value: "space" }, { name: "--confirmed-gap", value: "space" }, { name: "--replace-profile-fields", value: "space" }, { name: "--clear-profile-fields", value: "space" }, { name: "--repair-report-file", value: "space" }, { name: "--emit-record-draft", value: "none" }, { name: "--emit-finance-sync", value: "none" }, { name: "--allow-no-hard-identifier", value: "none" }, { name: "--strict-quality-gate", value: "none" }, { name: "--dry-run", value: "none" }]);
   loadProjectEnv();
 
   const file = readFlag("--file");
   const electionId = readFlag("--election-id");
+  const existingCandidateId = readFlag("--existing-candidate-id")?.toLowerCase();
+  if (existingCandidateId && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(existingCandidateId)) {
+    throw new Error("--existing-candidate-id requires a UUID.");
+  }
   const repairReportFile = readFlag("--repair-report-file");
   const strictQualityGate = hasFlag("--strict-quality-gate");
   const confirmedGapIds = normalizeConfirmedGaps(readRepeatedFlag("--confirmed-gap"));
@@ -711,7 +777,11 @@ async function main(): Promise<void> {
         rosterIndex,
         allowFecIds: includeFecIds,
         requireFecIds: includeFecIds,
+        ...(existingCandidateId && runningMateOf ? { verifyMateOf: runningMateOf } : {}),
       });
+      if (existingCandidateId && !rosterHints) {
+        throw new Error("--existing-candidate-id requires a matching validated roster row for this candidate and ticket role.");
+      }
       profile = applyRegularElectionProfileContext({
         profile: validatedProfile.profile,
         researchMode,
@@ -825,6 +895,18 @@ async function main(): Promise<void> {
       );
     }
 
+    const existingOfficeholder = existingCandidateId
+      ? { candidateId: existingCandidateId, election, profile, party: rosterParty, runningMateOf }
+      : null;
+    if (existingOfficeholder) {
+      if (election.district_type !== "statewide" || researchMode !== "state_level"
+          || election.election_stage !== "general" || new Date(election.election_date) >= new Date()
+          || profile.has_held_public_office !== true) {
+        throw new Error("--existing-candidate-id requires an officeholder profile for a past statewide general election.");
+      }
+      await verifyExistingOfficeholder(pool, existingOfficeholder);
+    }
+
     if (dryRun) {
       console.log(
         JSON.stringify(
@@ -834,6 +916,7 @@ async function main(): Promise<void> {
             runId,
             electionId: election.election_id,
             displayName: profile.display_name,
+            ...(existingOfficeholder ? { existingCandidateId: existingOfficeholder.candidateId } : {}),
             ...(noPublicInfoSummary
               ? { noPublicInfoSummary: true, noPublicInfoNextStep: noPublicInfoNextStep(election, "<candidateId>") }
               : {}),
@@ -907,11 +990,15 @@ async function main(): Promise<void> {
         rosterParty,
         includeParty,
         matchByLinkedElectionId: electionId,
+        ...(existingCandidateId ? { requiredExistingCandidateId: existingCandidateId } : {}),
         overwriteProfileFields,
         clearProfileFields,
       });
       candidateId = candidateResult.candidateId;
       matchedExisting = candidateResult.matchedExisting;
+      if (existingOfficeholder) {
+        await verifyExistingOfficeholder(client, existingOfficeholder);
+      }
       if (clearProfileFields.size > 0 && !matchedExisting) {
         // Clearing targets stale stored values; a freshly inserted candidate
         // has none. Roll back rather than silently no-op the operator's
@@ -940,6 +1027,16 @@ async function main(): Promise<void> {
           throw new Error(
             `Running mate profile resolved to the ticket lead candidate for "${runningMateOf}"; the two ticket members must be different people.`
           );
+        }
+        if (existingOfficeholder) {
+          const ticket = await client.query<{ running_mate_candidate_id: string | null }>(
+            "SELECT running_mate_candidate_id FROM public.candidate_elections WHERE election_id = $1 AND candidate_id = $2 FOR UPDATE",
+            [electionId, lead.candidateId]
+          );
+          const currentMate = ticket.rows[0]?.running_mate_candidate_id;
+          if (currentMate && currentMate !== candidateId) {
+            throw new Error("The ticket already has a different running mate.");
+          }
         }
         await setCandidateElectionRunningMate({
           db: client,
