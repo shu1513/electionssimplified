@@ -5,6 +5,7 @@ import {
   applyRegularElectionProfileContext,
   applyConfirmedGaps,
   buildCandidateProfileQualityGaps,
+  existingOfficeholderNameMatches,
   noPublicInfoNextStep,
 } from "../../src/scripts/writeManualCandidateProfile.js";
 
@@ -313,5 +314,22 @@ describe("applyRegularElectionProfileContext", () => {
 
     expect(result.state_filing_ids).toBeUndefined();
     expect(result.party).toBeUndefined();
+  });
+});
+
+describe("existing officeholder ballot name", () => {
+  it("accepts a middle initial omitted on the certified ballot", () => {
+    expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael Adams")).toBe(true);
+  });
+
+  it("preserves compound names and treats accents as formatting variants", () => {
+    expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Marquez Peterson")).toBe(true);
+    expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Peterson")).toBe(false);
+    expect(existingOfficeholderNameMatches("Anne O’Donnell", "Anne Donnell")).toBe(false);
+  });
+
+  it("rejects differing middle initials and names", () => {
+    expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael D. Adams")).toBe(false);
+    expect(existingOfficeholderNameMatches("Michael G. Adams", "Andrew G. Adams")).toBe(false);
   });
 });

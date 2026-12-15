@@ -362,17 +362,33 @@ async function loadRosterIdentityHints(input: {
   return matches[0]!;
 }
 
+// A certified ballot can omit a stored middle initial. Compare the actual
+// names, not profile name parts that could describe someone else.
+export function existingOfficeholderNameMatches(storedName: string, ballotName: string): boolean {
+  const normalize = (name: string) => normalizeCandidateName(name.normalize("NFKD").replace(/\p{M}/gu, ""));
+  const stored = normalize(storedName);
+  const ballot = normalize(ballotName);
+  if (stored === ballot) {
+    return true;
+  }
+  const withoutMiddleInitials = (name: string) => name.trim().split(/\s+/u)
+    .filter((part, index, parts) => index === 0 || index === parts.length - 1 || !/^\p{L}\.?$/u.test(part))
+    .join(" ");
+  return normalize(withoutMiddleInitials(storedName)) === ballot
+    || normalize(withoutMiddleInitials(ballotName)) === stored;
+}
+
 async function verifyExistingOfficeholder(
   db: Pick<PoolClient, "query">,
   input: {
     candidateId: string;
     election: ElectionContextRow;
-    profile: CandidateProfilePayload;
+    ballotName: string;
     party: string | undefined;
     runningMateOf: string | null;
   }
 ): Promise<void> {
-  const { candidateId, election, profile, party, runningMateOf } = input;
+  const { candidateId, election, ballotName, party, runningMateOf } = input;
   const result = await db.query<{
     display_name: string | null;
     first_name: string;
@@ -399,10 +415,8 @@ async function verifyExistingOfficeholder(
     throw new Error("The existing candidate must be live in the election's state and have a matching officeholder term.");
   }
 
-  const normalize = (name: string) => normalizeCandidateName(name.normalize("NFKD").replace(/\p{M}/gu, ""));
-  const nameMatches = normalize(candidate.display_name ?? "") === normalize(profile.display_name)
-    || (normalize(candidate.first_name) === normalize(profile.first_name)
-      && normalize(candidate.last_name) === normalize(profile.last_name));
+  const nameMatches = [candidate.display_name, [candidate.first_name, candidate.last_name].join(" ")]
+    .some((name) => name && existingOfficeholderNameMatches(name, ballotName));
   if (!nameMatches || (party && canonicalizeParty(candidate.party) !== canonicalizeParty(party))) {
     throw new Error("The existing candidate's name and party must match the source-backed roster profile.");
   }
@@ -779,7 +793,8 @@ async function main(): Promise<void> {
         requireFecIds: includeFecIds,
         ...(existingCandidateId && runningMateOf ? { verifyMateOf: runningMateOf } : {}),
       });
-      if (existingCandidateId && !rosterHints) {
+      if (existingCandidateId && (!rosterHints
+          || !existingOfficeholderNameMatches(rosterHints.displayName, validatedProfile.profile.display_name))) {
         throw new Error("--existing-candidate-id requires a matching validated roster row for this candidate and ticket role.");
       }
       profile = applyRegularElectionProfileContext({
@@ -895,8 +910,8 @@ async function main(): Promise<void> {
       );
     }
 
-    const existingOfficeholder = existingCandidateId
-      ? { candidateId: existingCandidateId, election, profile, party: rosterParty, runningMateOf }
+    const existingOfficeholder = existingCandidateId && rosterHints
+      ? { candidateId: existingCandidateId, election, ballotName: rosterHints.displayName, party: rosterParty, runningMateOf }
       : null;
     if (existingOfficeholder) {
       if (election.district_type !== "statewide" || researchMode !== "state_level"
