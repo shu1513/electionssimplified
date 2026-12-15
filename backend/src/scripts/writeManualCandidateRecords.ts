@@ -57,7 +57,7 @@ import { readPositiveIntegerEnv } from "../config/envReaders.js";
 function usage(): string {
   return [
     "Usage:",
-    "  npm run manual:candidate-records:write -- --candidate-id uuid --election-id uuid --records-file records.json --labels-file labels.json [--since-date YYYY-MM-DD] [--strict-quality-gate] [--confirmed-gap id] [--evidence-file evidence.json] [--repair-report-file file] [--dry-run]",
+    "  npm run manual:candidate-records:write -- --candidate-id uuid --election-id uuid --records-file records.json --labels-file labels.json [--since-date YYYY-MM-DD] [--partial-batch] [--strict-quality-gate] [--confirmed-gap id] [--evidence-file evidence.json] [--repair-report-file file] [--dry-run]",
     "",
     "records.json must match CandidateRecordDiscoveryPayload. labels.json must match CandidateRecordAreaLabelPayload.",
     'A zero-record payload, an all-neutral (general/integrity_and_ethics-only) label set, --confirmed-gap candidate_records.no_records_found, or --confirmed-gap candidate_records.only_general_labels asserts a FINISHED discovery sweep — in any mode, strict or not — and requires --evidence-file with the per-question evidence table: {"entries": [{"question": "...", "finding": "...", "question_id": "..."}, ...]}.',
@@ -67,6 +67,7 @@ function usage(): string {
     "",
     "One row per bill or action: the writer refuses a payload row that repeats another row or a stored row after bill numbers, dates and years are stripped (a re-filed bill, a later reading of the same amendment, a yearly repeat). Fold the sessions/stages into one description instead; --allow-repeats overrides for rows a human confirmed are distinct actions.",
     "",
+    "--partial-batch writes a nonfinal batch of a full sweep without advancing the search timestamps or saving a completion claim. Use strict validation and the full evidence ledger, then omit this flag on the final batch.",
     "--since-date runs a DELTA (windowed) refresh: it must be on/before the candidate's last_records_researched_through checkpoint (later would skip dates forever), and every record must have event_date >= since-date (out-of-window rows are an error, not a silent drop — remove them and their labels so indices stay aligned). Delta mode makes no full-history claims: the no_records_found / only_general_labels quality gaps are skipped and ALL --confirmed-gap flags are disallowed. A zero-record delta write still requires --evidence-file with the WINDOW-scoped per-question evidence table.",
   ].join("\n");
 }
@@ -545,8 +546,19 @@ async function deleteStaleCandidateRecordAreaTags(
   return { deleted };
 }
 
+export function validatePartialBatchOptions(input: {
+  strict: boolean;
+  hasEvidence: boolean;
+  sinceDate: string | null;
+  confirmedGapCount: number;
+}): void {
+  if (!input.strict || !input.hasEvidence || input.sinceDate || input.confirmedGapCount > 0) {
+    throw new Error("--partial-batch requires --strict-quality-gate and --evidence-file and cannot be combined with --since-date or --confirmed-gap.");
+  }
+}
+
 async function main(): Promise<void> {
-  assertKnownCliFlags("manual:candidate-records:write", process.argv.slice(2), [{ name: "--candidate-id", value: "space" }, { name: "--election-id", value: "space" }, { name: "--records-file", value: "space" }, { name: "--labels-file", value: "space" }, { name: "--since-date", value: "space" }, { name: "--repair-report-file", value: "space" }, { name: "--confirmed-gap", value: "space" }, { name: "--evidence-file", value: "space" }, { name: "--strict-quality-gate", value: "none" }, { name: "--allow-repeats", value: "none" }, { name: "--dry-run", value: "none" }]);
+  assertKnownCliFlags("manual:candidate-records:write", process.argv.slice(2), [{ name: "--candidate-id", value: "space" }, { name: "--election-id", value: "space" }, { name: "--records-file", value: "space" }, { name: "--labels-file", value: "space" }, { name: "--since-date", value: "space" }, { name: "--repair-report-file", value: "space" }, { name: "--confirmed-gap", value: "space" }, { name: "--evidence-file", value: "space" }, { name: "--strict-quality-gate", value: "none" }, { name: "--partial-batch", value: "none" }, { name: "--allow-repeats", value: "none" }, { name: "--dry-run", value: "none" }]);
   loadProjectEnv();
 
   const candidateId = readFlag("--candidate-id");
@@ -557,6 +569,7 @@ async function main(): Promise<void> {
   const evidenceFile = readFlag("--evidence-file");
   const strictQualityGate = hasFlag("--strict-quality-gate");
   const allowRepeats = hasFlag("--allow-repeats");
+  const partialBatch = hasFlag("--partial-batch");
   const confirmedGapIds = normalizeConfirmedGaps(readRepeatedFlag("--confirmed-gap"));
   const rawSinceDate = readFlag("--since-date");
   const sinceDate = rawSinceDate
@@ -564,6 +577,14 @@ async function main(): Promise<void> {
     : null;
   if (!candidateId || !electionId || !recordsFile || !labelsFile) {
     throw new Error(`Missing required flag.\n${usage()}`);
+  }
+  if (partialBatch) {
+    validatePartialBatchOptions({
+      strict: strictQualityGate,
+      hasEvidence: evidenceFile !== null,
+      sinceDate,
+      confirmedGapCount: confirmedGapIds.size,
+    });
   }
   if (sinceDate && confirmedGapIds.size > 0) {
     // No --confirmed-gap flag can do anything in a delta write: the two
@@ -900,7 +921,10 @@ async function main(): Promise<void> {
     // window" is not no_records_found, and window-only neutral labels are not
     // only_general_labels. The zero-record evidence requirement below still
     // applies (window-scoped question table).
-    const qualityGaps = sinceDate
+    if (partialBatch && validatedRecords.records.length === 0) {
+      throw new Error("--partial-batch requires at least one verified record.");
+    }
+    const qualityGaps = sinceDate || partialBatch
       ? []
       : applyConfirmedGaps(
           [
@@ -923,7 +947,7 @@ async function main(): Promise<void> {
     // completion stamp stops future re-search). Evaluated AFTER the quality
     // gaps are built so the neutral-only case is caught even when the
     // operator passes no flag and skips --strict-quality-gate.
-    const evidenceIsRequired =
+    const evidenceIsRequired = partialBatch ||
       sweepEvidenceRequired({
         recordCount: validatedRecords.records.length,
         confirmedGapIds,
@@ -963,7 +987,7 @@ async function main(): Promise<void> {
     // supplied ledger as a candidate_record_sweep_confirmations row; the
     // delta zero-record path only refreshes a prior confirmation, so its
     // window ledger is not persisted.
-    const sweepEvidencePersisted = sweepEvidenceEntries !== null && sinceDate === null;
+    const sweepEvidencePersisted = sweepEvidenceEntries !== null && sinceDate === null && !partialBatch;
 
     // Route-coverage gate: a full-history ledger asserts the candidate's
     // whole question list was worked, so it must be routed (officeholder /
@@ -977,7 +1001,7 @@ async function main(): Promise<void> {
     // conflict from the operator.
     let sweepRoute: SweepRoute | null = null;
     let persistHasHeldPublicOffice: boolean | null = null;
-    if (sweepEvidencePersisted && sweepEvidenceEntries) {
+    if (sinceDate === null && sweepEvidenceEntries) {
       const coverage = enforceSweepRouteCoverage({
         discoveryContestFamily: context.discoveryContestFamily,
         candidateCurrentOffice: context.currentOffice,
@@ -987,7 +1011,7 @@ async function main(): Promise<void> {
         entries: sweepEvidenceEntries,
       });
       sweepRoute = coverage.route;
-      persistHasHeldPublicOffice = coverage.persistHasHeldPublicOffice;
+      persistHasHeldPublicOffice = partialBatch ? null : coverage.persistHasHeldPublicOffice;
     } else if (sinceDate !== null) {
       const contradiction = deltaSweepRoutingContradiction({
         candidateCurrentOffice: context.currentOffice,
@@ -1032,6 +1056,7 @@ async function main(): Promise<void> {
             electionId,
             candidateDisplayName: context.candidateDisplayName,
             sinceDate,
+            ...(partialBatch ? { partialBatch: true, wouldCompleteRecordsSearch: false } : {}),
             recordCount: validatedRecords.records.length,
             labelCount: parsedLabels.payload.labels.length,
             sourceValidation: {
@@ -1065,6 +1090,16 @@ async function main(): Promise<void> {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      if (partialBatch) {
+        const target = await client.query<{ last_records_searched_at: unknown }>(
+          `SELECT last_records_searched_at FROM public.candidates
+           WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+          [candidateId]
+        );
+        if (!target.rows[0] || target.rows[0].last_records_searched_at !== null) {
+          throw new Error("--partial-batch requires a live candidate with no records search completion stamp.");
+        }
+      }
       // Per-import run id: manualKey alone is stable forever for this
       // candidate/election, so every import would share one id and a single
       // bad import could not be isolated. The timestamp suffix makes each
@@ -1144,9 +1179,11 @@ async function main(): Promise<void> {
       // tomorrow as researched, and delta refreshes starting from the
       // checkpoint would skip that local day forever (hit live across eight
       // western-timezone writes).
-      const researchedThrough = usLatestLocalDateIso();
+      const researchedThrough = partialBatch ? null : usLatestLocalDateIso();
       let mergedConfirmation: Awaited<ReturnType<typeof writeMergedSweepConfirmation>> | null = null;
-      await markCandidateRecordsSearchCompleted(client, candidateId, researchedThrough, { preserveClaim: true });
+      if (researchedThrough !== null) {
+        await markCandidateRecordsSearchCompleted(client, candidateId, researchedThrough, { preserveClaim: true });
+      }
       // First evidence-backed routing answer for this candidate: persist it
       // so the next sweep (manual or AI) routes from the database instead of
       // re-deriving officeholder status. Throws (rolling back the whole
@@ -1205,7 +1242,7 @@ async function main(): Promise<void> {
             contextId: decision.contextId,
           });
         }
-      } else if (sweepEvidenceEntries) {
+      } else if (sweepEvidencePersisted && sweepEvidenceEntries) {
         // Merge into the existing ledger and re-check the claims against ALL
         // active records: an additive batch that is all general-labeled must
         // not claim only_general_labels for a candidate with stanced records.
@@ -1220,7 +1257,7 @@ async function main(): Promise<void> {
           contextType: "election",
           contextId: electionId,
         });
-      } else {
+      } else if (!partialBatch) {
         // This write found real stance-labeled records without carrying a
         // ledger; drop any earlier completeness confirmation it falsifies
         // (empty-claim-set rows survive — see deleteSweepCompletenessConfirmation).
@@ -1235,6 +1272,7 @@ async function main(): Promise<void> {
             candidateId,
             electionId,
             sinceDate,
+            ...(partialBatch ? { partialBatch: true } : {}),
             inserted: upsert.inserted,
             updated: upsert.updated,
             processed: upsert.processed,

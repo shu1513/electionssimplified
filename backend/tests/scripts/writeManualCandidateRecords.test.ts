@@ -12,6 +12,7 @@ import {
   listRecordsBeforeSinceDate,
   parseSinceDate,
   validateSinceDateAgainstCheckpoint,
+  validatePartialBatchOptions,
 } from "../../src/scripts/writeManualCandidateRecords.js";
 import { buildManualResearchRepairReport } from "../../src/scripts/manualResearchRepairReport.js";
 import { usLatestLocalDateIso } from "../../src/utils/usLocalDate.js";
@@ -483,5 +484,22 @@ describe("annotateDroppedRecordsWithStoredRows", () => {
     );
 
     expect(annotated!.reason).toContain("candidate_records.id rec-1");
+  });
+});
+
+describe("partial records batches", () => {
+  const valid = { strict: true, hasEvidence: true, sinceDate: null, confirmedGapCount: 0 };
+
+  it("allows a strict, evidenced batch from a full sweep", () => {
+    expect(() => validatePartialBatchOptions(valid)).not.toThrow();
+  });
+
+  it.each([
+    { strict: false },
+    { hasEvidence: false },
+    { sinceDate: "2026-12-01" },
+    { confirmedGapCount: 1 },
+  ])("rejects incompatible batch options %j", (options) => {
+    expect(() => validatePartialBatchOptions({ ...valid, ...options })).toThrow(/--partial-batch/);
   });
 });
