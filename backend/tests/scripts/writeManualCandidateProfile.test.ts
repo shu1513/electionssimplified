@@ -8,6 +8,7 @@ import {
   existingOfficeholderNameMatches,
   matchesExistingOfficeholderElectionStage,
   noPublicInfoNextStep,
+  supportsExistingOfficeholderElection,
 } from "../../src/scripts/writeManualCandidateProfile.js";
 
 function profile(overrides: Partial<CandidateProfilePayload> = {}): CandidateProfilePayload {
@@ -371,5 +372,49 @@ describe("existing officeholder election stage", () => {
     for (const stage of ["primary", "special", null]) {
       expect(matchesExistingOfficeholderElectionStage({ ...runoff, election_stage: stage }, electionSource)).toBe(false);
     }
+
+  });
+});
+
+describe("existing officeholder election context", () => {
+  const stateHouse = {
+    district_type: "state_lower",
+    race_type: "office",
+    election_stage: "primary",
+    election_sources: null,
+    office_scope: "state_lower",
+  };
+
+  it.each(["primary", "general", "runoff", "special"])(
+    "supports a verified state legislative %s contest",
+    (stage) => {
+      expect(supportsExistingOfficeholderElection({ ...stateHouse, election_stage: stage }, false)).toBe(true);
+      expect(supportsExistingOfficeholderElection({
+        ...stateHouse, district_type: "state_upper", office_scope: "state_upper", election_stage: stage,
+      }, false)).toBe(true);
+    }
+  );
+
+  it("requires the legislative office to match its chamber and excludes joint tickets", () => {
+    expect(supportsExistingOfficeholderElection({ ...stateHouse, office_scope: null }, false)).toBe(false);
+    expect(supportsExistingOfficeholderElection({ ...stateHouse, office_scope: "state_upper" }, false)).toBe(false);
+    expect(supportsExistingOfficeholderElection({ ...stateHouse, race_type: "ballot_measure" }, false)).toBe(false);
+    expect(supportsExistingOfficeholderElection(stateHouse, true)).toBe(false);
+  });
+
+  it("supports city and county offices, including a mayor stored on a consolidated county", () => {
+    const local = (district_type: string, office_scope: string) => ({ ...stateHouse, district_type, office_scope });
+    expect(supportsExistingOfficeholderElection(local("place", "place"), false)).toBe(true);
+    expect(supportsExistingOfficeholderElection(local("county", "county"), false)).toBe(true);
+    expect(supportsExistingOfficeholderElection(local("county", "place"), false)).toBe(true);
+    expect(supportsExistingOfficeholderElection(local("place", "county"), false)).toBe(false);
+    expect(supportsExistingOfficeholderElection(local("place", "place"), true)).toBe(false);
+  });
+
+  it("preserves the statewide general-election option for both ticket roles", () => {
+    const statewide = { ...stateHouse, district_type: "statewide", office_scope: "statewide" };
+    expect(supportsExistingOfficeholderElection({ ...statewide, election_stage: "general" }, false)).toBe(true);
+    expect(supportsExistingOfficeholderElection({ ...statewide, election_stage: "general" }, true)).toBe(true);
+    expect(supportsExistingOfficeholderElection(statewide, false)).toBe(false);
   });
 });

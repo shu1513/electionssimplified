@@ -95,7 +95,7 @@ function usage(): string {
     "",
     "Payload must match CandidateProfilePayload (has_held_public_office true|false|null is required: has this person EVER held elected or appointed public office? Answer true/false only from a cited source that carries office history; null means every cited source is silent on it). Stored candidates.has_held_public_office fills only when NULL; pass --replace-profile-fields has_held_public_office to correct a stale stored value — with a payload null, this retracts a false that was asserted from office-history-silent sources.",
     "On a matched existing candidate, profile_sources becomes the UNION of stored + payload sources (stored facts keep their provenance); pass --replace-profile-fields profile_sources to swap in exactly the payload's list (cleanup of dead/disallowed stored URLs).",
-    "With --existing-candidate-id, update only a live candidate whose identity matches the staged roster and whose officeholder term matches the historical statewide general. This mode never creates a candidate.",
+    "With --existing-candidate-id, update only a live candidate whose identity matches the staged roster and whose officeholder term matches a past statewide general, state legislative, county, or city election. This mode never creates a candidate.",
     "For a reviewed general-election runoff, pass --general-election-runoff-source with the official evidence URL already stored on the runoff election. This option requires --existing-candidate-id.",
     "For a reviewed primary that decided the office outright (a majority winner or a candidate declared elected unopposed, so no general was held), pass --decisive-primary-source with the official evidence URL already stored on the primary election. This option requires --existing-candidate-id and cannot be combined with --general-election-runoff-source.",
     "With --running-mate-of, the profile is written as the joint-ticket running mate: the candidate is created/matched normally, then linked via candidate_elections.running_mate_candidate_id on the ticket lead's row instead of getting an own candidate_elections row. Write the ticket lead's profile first.",
@@ -417,6 +417,31 @@ export function matchesExistingOfficeholderElectionStage(
     && election.election_sources?.some((source) => normalizeHttpUrl(source) === generalElectionRunoffSource) === true;
 }
 
+// A consolidated city-county stores its mayor (a place office) on the county row.
+const EXISTING_OFFICEHOLDER_OFFICE_SCOPES: Readonly<Record<string, readonly string[]>> = {
+  state_lower: ["state_lower"],
+  state_upper: ["state_upper"],
+  county: ["county", "place"],
+  place: ["place"],
+};
+
+export function supportsExistingOfficeholderElection(
+  election: Pick<ElectionContextRow, "district_type" | "race_type" | "election_stage" | "election_sources" | "office_scope">,
+  isRunningMate: boolean,
+  generalElectionRunoffSource: string | null = null,
+  decisivePrimarySource: string | null = null
+): boolean {
+  if (election.district_type === "statewide") {
+    return matchesExistingOfficeholderElectionStage(election, generalElectionRunoffSource, decisivePrimarySource);
+  }
+
+  return !isRunningMate
+    && election.race_type === "office"
+    && election.office_scope !== null
+    && EXISTING_OFFICEHOLDER_OFFICE_SCOPES[election.district_type]?.includes(election.office_scope) === true
+    && ["primary", "general", "runoff", "special"].includes(election.election_stage ?? "");
+}
+
 async function verifyExistingOfficeholder(
   db: Pick<PoolClient, "query">,
   input: {
@@ -444,10 +469,11 @@ async function verifyExistingOfficeholder(
          JOIN public.elections e ON e.id = $3::uuid AND e.district_id = term.district_id
          JOIN public.offices o ON o.id = term.office_id
          WHERE term.candidate_id = c.id AND term.term_end >= e.election_date
+           AND (NOT $5::boolean OR (term.verified_at IS NOT NULL AND NOT term.is_vacancy))
            AND (($4::boolean AND o.canonical_name = 'Lieutenant Governor')
              OR (NOT $4::boolean AND term.office_id = e.office_id))
        )`,
-    [candidateId, election.state, election.election_id, Boolean(runningMateOf)]
+    [candidateId, election.state, election.election_id, Boolean(runningMateOf), election.district_type !== "statewide"]
   );
   const candidate = result.rows[0];
   if (!candidate) {
@@ -963,11 +989,11 @@ async function main(): Promise<void> {
       ? { candidateId: existingCandidateId, election, ballotName: rosterHints.displayName, party: rosterParty, runningMateOf }
       : null;
     if (existingOfficeholder) {
-      if (election.district_type !== "statewide" || researchMode !== "state_level"
-          || !matchesExistingOfficeholderElectionStage(election, generalElectionRunoffSource, decisivePrimarySource)
+      if (researchMode !== "state_level"
+          || !supportsExistingOfficeholderElection(election, Boolean(runningMateOf), generalElectionRunoffSource, decisivePrimarySource)
           || new Date(election.election_date) >= new Date()
           || profile.has_held_public_office !== true) {
-        throw new Error("--existing-candidate-id requires an officeholder profile for a past statewide general election, a reviewed general-election runoff, or a reviewed decisive primary with a matching election source.");
+        throw new Error("--existing-candidate-id requires an officeholder profile for a past statewide general election, a reviewed general-election runoff, a reviewed decisive primary with a matching election source, or a past state legislative, county, or city election.");
       }
       await verifyExistingOfficeholder(pool, existingOfficeholder);
     }
