@@ -6,6 +6,7 @@ import {
   applyConfirmedGaps,
   buildCandidateProfileQualityGaps,
   existingOfficeholderNameMatches,
+  matchesExistingOfficeholderElectionStage,
   noPublicInfoNextStep,
 } from "../../src/scripts/writeManualCandidateProfile.js";
 
@@ -338,5 +339,26 @@ describe("existing officeholder ballot name", () => {
   it("rejects differing middle initials and names", () => {
     expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael D. Adams")).toBe(false);
     expect(existingOfficeholderNameMatches("Michael G. Adams", "Andrew G. Adams")).toBe(false);
+  });
+});
+
+describe("existing officeholder election stage", () => {
+  const electionSource = "https://elections.example/results";
+  const runoff = { election_stage: "runoff", election_sources: [electionSource + "/"] };
+
+  it("requires a matching reviewed election source for a general-election runoff", () => {
+    expect(matchesExistingOfficeholderElectionStage(runoff, electionSource)).toBe(true);
+    expect(matchesExistingOfficeholderElectionStage(runoff, null)).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage(runoff, "https://elections.example/other")).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage({ ...runoff, election_sources: null }, electionSource)).toBe(false);
+  });
+
+  it("preserves the regular general route and refuses unrelated stages", () => {
+    const general = { ...runoff, election_stage: "general" };
+    expect(matchesExistingOfficeholderElectionStage(general, null)).toBe(true);
+    expect(matchesExistingOfficeholderElectionStage(general, electionSource)).toBe(false);
+    for (const stage of ["primary", "special", null]) {
+      expect(matchesExistingOfficeholderElectionStage({ ...runoff, election_stage: stage }, electionSource)).toBe(false);
+    }
   });
 });
