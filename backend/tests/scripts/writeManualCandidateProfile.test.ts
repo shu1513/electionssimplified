@@ -322,6 +322,13 @@ describe("existing officeholder ballot name", () => {
     expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael Adams")).toBe(true);
   });
 
+  it("accepts an omitted ballot middle name when both names preserve the complete stored surname", () => {
+    expect(existingOfficeholderNameMatches("Liz Murrill", '"Liz" Baker Murrill', "Murrill")).toBe(true);
+    expect(existingOfficeholderNameMatches("Liz Baker Murrill", "Liz Ann Murrill", "Murrill")).toBe(false);
+    expect(existingOfficeholderNameMatches("Liz Murrill", '"Ann" Baker Murrill', "Murrill")).toBe(false);
+    expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Peterson", "Márquez Peterson")).toBe(false);
+  });
+
   it("preserves compound names and treats accents as formatting variants", () => {
     expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Marquez Peterson")).toBe(true);
     expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Peterson")).toBe(false);

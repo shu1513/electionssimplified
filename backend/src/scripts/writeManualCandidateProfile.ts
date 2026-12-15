@@ -364,7 +364,7 @@ async function loadRosterIdentityHints(input: {
 
 // A certified ballot can omit a stored middle initial. Compare the actual
 // names, not profile name parts that could describe someone else.
-export function existingOfficeholderNameMatches(storedName: string, ballotName: string): boolean {
+export function existingOfficeholderNameMatches(storedName: string, ballotName: string, storedSurname?: string): boolean {
   const normalize = (name: string) => normalizeCandidateName(name.normalize("NFKD").replace(/\p{M}/gu, ""));
   const stored = normalize(storedName);
   const ballot = normalize(ballotName);
@@ -374,8 +374,25 @@ export function existingOfficeholderNameMatches(storedName: string, ballotName: 
   const withoutMiddleInitials = (name: string) => name.trim().split(/\s+/u)
     .filter((part, index, parts) => index === 0 || index === parts.length - 1 || !/^\p{L}\.?$/u.test(part))
     .join(" ");
-  return normalize(withoutMiddleInitials(storedName)) === ballot
-    || normalize(withoutMiddleInitials(ballotName)) === stored;
+  if (normalize(withoutMiddleInitials(storedName)) === ballot
+      || normalize(withoutMiddleInitials(ballotName)) === stored) {
+    return true;
+  }
+
+  // The stored profile may omit a ballot middle name, as in Liz Baker
+  // Murrill. Anchor both names to the full stored surname so the same rule
+  // cannot discard part of a compound surname or substitute a middle name.
+  const surname = normalize(storedSurname ?? "");
+  const suffix = " " + surname;
+  if (!surname || !stored.endsWith(suffix) || !ballot.endsWith(suffix)) {
+    return false;
+  }
+  const storedGiven = stored.slice(0, -suffix.length);
+  const ballotGiven = ballot.slice(0, -suffix.length);
+  const [shorter, longer] = storedGiven.length <= ballotGiven.length
+    ? [storedGiven, ballotGiven]
+    : [ballotGiven, storedGiven];
+  return !shorter.includes(" ") && longer.startsWith(shorter + " ");
 }
 
 async function verifyExistingOfficeholder(
@@ -416,7 +433,7 @@ async function verifyExistingOfficeholder(
   }
 
   const nameMatches = [candidate.display_name, [candidate.first_name, candidate.last_name].join(" ")]
-    .some((name) => name && existingOfficeholderNameMatches(name, ballotName));
+    .some((name) => name && existingOfficeholderNameMatches(name, ballotName, candidate.last_name));
   if (!nameMatches || (party && canonicalizeParty(candidate.party) !== canonicalizeParty(party))) {
     throw new Error("The existing candidate's name and party must match the source-backed roster profile.");
   }
