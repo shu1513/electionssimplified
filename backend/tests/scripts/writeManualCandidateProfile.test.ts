@@ -353,6 +353,17 @@ describe("existing officeholder election stage", () => {
     expect(matchesExistingOfficeholderElectionStage({ ...runoff, election_sources: null }, electionSource)).toBe(false);
   });
 
+  it("accepts a primary that decided the office only with a matching reviewed source", () => {
+    const primary = { election_stage: "primary", election_sources: [electionSource] };
+    expect(matchesExistingOfficeholderElectionStage(primary, null, electionSource)).toBe(true);
+    expect(matchesExistingOfficeholderElectionStage(primary, null, null)).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage(primary, null, "https://elections.example/other")).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage(primary, electionSource, electionSource)).toBe(false);
+    for (const stage of ["general", "runoff", "special", null]) {
+      expect(matchesExistingOfficeholderElectionStage({ ...primary, election_stage: stage }, null, electionSource)).toBe(false);
+    }
+  });
+
   it("preserves the regular general route and refuses unrelated stages", () => {
     const general = { ...runoff, election_stage: "general" };
     expect(matchesExistingOfficeholderElectionStage(general, null)).toBe(true);
