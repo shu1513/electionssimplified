@@ -21,6 +21,9 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // normalized name in the district's state is linked; two or more is an error
 // (the payload must say which, with candidate_id); none creates a minimal
 // public.candidates row. The same person on several seats resolves once.
+// Sharing a name is not enough when the two names clearly belong to different
+// people: different suffixes (Jr. / III) or different middle names (David
+// Brent Moore / David Andrew Moore) never match; see nameDetailsConflict.
 //
 // Seats are applied in payload order. For each one:
 //   - same seat, same term_start, same holder already stored: refresh
@@ -104,8 +107,19 @@ type StateCandidate = {
   // first_name + " " + last_name and display_name, plus both names from every
   // payload seat already resolved to this person.
   names: Set<string>;
+  // Suffix and middle name from every one of those names, to tell apart two
+  // people who share a name key; see nameDetailsConflict.
+  details: NameDetail[];
   // The payload seat that created this person in this run; null = already stored.
   created_by: string | null;
+};
+
+// What a full name says beyond first + last name.
+type NameDetail = {
+  // The first middle name or initial, as a name key ("dennis", "d").
+  middle: string | null;
+  // "jr", "sr", "ii", "iii", "iv" or "v".
+  suffix: string | null;
 };
 
 // The holder of one payload seat, once new_candidate is resolved.
@@ -133,7 +147,8 @@ function usage(): string {
     "  For a holder with no candidate profile yet, use new_candidate instead of candidate_id:",
     '    "new_candidate": { "first_name": "Jane", "last_name": "Doe", "source_url": "https://..." }',
     '  ("display_name" and "party" are optional). The one live candidate with the same name in the',
-    "  district's state is linked; when there is none, a minimal profile is created.",
+    "  district's state is linked; when there is none, a minimal profile is created. Names whose",
+    "  suffixes (Jr. / III) or middle names differ are different people and never match.",
     "",
     "See backend/src/contracts/officeholderRosterPayloadContract.ts.",
   ].join("\n");
@@ -179,7 +194,7 @@ function readBooleanFlag(args: readonly string[], name: string): boolean {
 }
 
 export function parseManualOfficeholderRosterScriptArgs(
-  args: readonly string[]
+  args: readonly string[],
 ): ManualOfficeholderRosterScriptOptions {
   const file = readValueFlag(args, "--file")?.trim() ?? "";
   if (file.length === 0) {
@@ -203,14 +218,17 @@ function uniqueIds(ids: readonly (string | null)[]): string[] {
   return [...new Set(ids.filter((id): id is string => id !== null))];
 }
 
-async function assertReferencesExist(client: PoolClient, seats: readonly OfficeholderRosterSeat[]): Promise<void> {
+async function assertReferencesExist(
+  client: PoolClient,
+  seats: readonly OfficeholderRosterSeat[],
+): Promise<void> {
   const offices = await client.query<{ id: string }>(
     `
       SELECT id::text AS id
       FROM public.offices
       WHERE id = ANY($1::uuid[])
     `,
-    [uniqueIds(seats.map((seat) => seat.office_id))]
+    [uniqueIds(seats.map((seat) => seat.office_id))],
   );
   const districts = await client.query<{ id: string }>(
     `
@@ -218,7 +236,7 @@ async function assertReferencesExist(client: PoolClient, seats: readonly Officeh
       FROM public.districts
       WHERE id = ANY($1::uuid[])
     `,
-    [uniqueIds(seats.map((seat) => seat.district_id))]
+    [uniqueIds(seats.map((seat) => seat.district_id))],
   );
   const candidates = await client.query<CandidateCheckRow>(
     `
@@ -229,7 +247,7 @@ async function assertReferencesExist(client: PoolClient, seats: readonly Officeh
       FROM public.candidates
       WHERE id = ANY($1::uuid[])
     `,
-    [uniqueIds(seats.map((seat) => seat.candidate_id))]
+    [uniqueIds(seats.map((seat) => seat.candidate_id))],
   );
 
   const officeIds = new Set(offices.rows.map((row) => row.id));
@@ -240,18 +258,24 @@ async function assertReferencesExist(client: PoolClient, seats: readonly Officeh
   seats.forEach((seat, index) => {
     const label = `seats[${index}]`;
     if (!officeIds.has(seat.office_id)) {
-      problems.push(`${label} office_id ${seat.office_id} not found in public.offices`);
+      problems.push(
+        `${label} office_id ${seat.office_id} not found in public.offices`,
+      );
     }
     if (!districtIds.has(seat.district_id)) {
-      problems.push(`${label} district_id ${seat.district_id} not found in public.districts`);
+      problems.push(
+        `${label} district_id ${seat.district_id} not found in public.districts`,
+      );
     }
     if (seat.candidate_id) {
       const candidate = candidatesById.get(seat.candidate_id);
       if (!candidate) {
-        problems.push(`${label} candidate_id ${seat.candidate_id} not found in public.candidates`);
+        problems.push(
+          `${label} candidate_id ${seat.candidate_id} not found in public.candidates`,
+        );
       } else if (candidate.merged_into_candidate_id) {
         problems.push(
-          `${label} candidate_id ${seat.candidate_id} was merged into ${candidate.merged_into_candidate_id}; use the surviving candidate`
+          `${label} candidate_id ${seat.candidate_id} was merged into ${candidate.merged_into_candidate_id}; use the surviving candidate`,
         );
       } else if (candidate.deleted_at) {
         problems.push(`${label} candidate_id ${seat.candidate_id} is deleted`);
@@ -260,7 +284,9 @@ async function assertReferencesExist(client: PoolClient, seats: readonly Officeh
   });
 
   if (problems.length > 0) {
-    throw new Error(`Officeholder roster payload failed database checks: ${problems.join("; ")}`);
+    throw new Error(
+      `Officeholder roster payload failed database checks: ${problems.join("; ")}`,
+    );
   }
 }
 
@@ -272,10 +298,76 @@ function nameKey(value: string): string {
   return normalizeCandidateName(value.normalize("NFD").replace(/\p{M}/gu, ""));
 }
 
+const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "v"]);
+
+function withoutSuffix(words: string[]): {
+  words: string[];
+  suffix: string | null;
+} {
+  const last = words.at(-1);
+  if (words.length >= 2 && last && NAME_SUFFIXES.has(last)) {
+    return { words: words.slice(0, -1), suffix: last };
+  }
+  return { words, suffix: null };
+}
+
+// Reads the suffix and middle name from a full name, given the person's last
+// name. Nicknames in parentheses or quotes are left out ("Marvin (Bubba)
+// Garris"). The middle name is only read when the full name ends with the last
+// name, so a two-word last name (Van Dyke) is never taken for a middle name.
+function nameDetail(fullName: string, lastName: string): NameDetail {
+  const words = nameKey(
+    fullName.replace(/\([^)]*\)|"[^"]*"|\u201c[^\u201d]*\u201d/g, " "),
+  )
+    .split(" ")
+    .filter((word) => word.length > 0);
+  const { words: core, suffix: fullSuffix } = withoutSuffix(words);
+  const { words: last, suffix: lastSuffix } = withoutSuffix(
+    nameKey(lastName)
+      .split(" ")
+      .filter((word) => word.length > 0),
+  );
+  const suffix = fullSuffix ?? lastSuffix;
+  if (last.length === 0 || core.length <= last.length) {
+    return { middle: null, suffix };
+  }
+  const endsWithLast = last.every(
+    (word, index) => core[core.length - last.length + index] === word,
+  );
+  const given = core.slice(0, core.length - last.length);
+  return {
+    middle: endsWithLast && given.length >= 2 ? (given[1] ?? null) : null,
+    suffix,
+  };
+}
+
+// True when two names that share a name key still belong to different people:
+// both carry a suffix and the suffixes differ, or both carry a middle name and
+// the middle initials differ, or both spell the middle name out differently.
+// A middle initial matches a middle name with that initial; a name without a
+// suffix or middle name conflicts with nothing.
+function nameDetailsConflict(a: NameDetail, b: NameDetail): boolean {
+  if (a.suffix && b.suffix && a.suffix !== b.suffix) {
+    return true;
+  }
+  if (a.middle && b.middle) {
+    if (a.middle[0] !== b.middle[0]) {
+      return true;
+    }
+    if (a.middle.length > 1 && b.middle.length > 1 && a.middle !== b.middle) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Every live candidate in the state. Names are compared in TypeScript, not in
 // SQL: stored names carry roster footnote markers ("Oberlander *") that an
 // equality filter on last_name would miss.
-async function loadLiveStateCandidates(client: PoolClient, state: string): Promise<StateCandidate[]> {
+async function loadLiveStateCandidates(
+  client: PoolClient,
+  state: string,
+): Promise<StateCandidate[]> {
   const result = await client.query<CandidateNameRow>(
     `
       SELECT
@@ -288,22 +380,31 @@ async function loadLiveStateCandidates(client: PoolClient, state: string): Promi
         AND deleted_at IS NULL
         AND merged_into_candidate_id IS NULL
     `,
-    [state]
+    [state],
   );
   return result.rows.map((row) => ({
     id: row.id,
     names: new Set(
-      [nameKey(`${row.first_name ?? ""} ${row.last_name ?? ""}`), nameKey(row.display_name ?? "")].filter(
-        (name) => name.length > 0
-      )
+      [
+        nameKey(`${row.first_name ?? ""} ${row.last_name ?? ""}`),
+        nameKey(row.display_name ?? ""),
+      ].filter((name) => name.length > 0),
     ),
+    details: [
+      nameDetail(
+        `${row.first_name ?? ""} ${row.last_name ?? ""}`,
+        row.last_name ?? "",
+      ),
+      nameDetail(row.display_name ?? "", row.last_name ?? ""),
+    ],
     created_by: null,
   }));
 }
 
 // Gives every payload seat its holder. A new_candidate is matched to the one
 // live candidate in the district's state who shares a name with it (first +
-// last name or display name, on either side), or created. A created person
+// last name or display name, on either side) and whose names do not show a
+// different person (nameDetailsConflict), or created. A created person
 // joins the state's list, and every resolved seat adds its names to the
 // person it resolved to, so the same person on a later seat resolves to the
 // same entry whichever of those names that seat uses.
@@ -311,7 +412,10 @@ async function resolveSeatHolders(input: {
   client: PoolClient;
   seats: readonly OfficeholderRosterSeat[];
   write: boolean;
-}): Promise<{ resolved: { seat: OfficeholderRosterSeat; holder: SeatHolder }[]; candidatesCreated: number }> {
+}): Promise<{
+  resolved: { seat: OfficeholderRosterSeat; holder: SeatHolder }[];
+  candidatesCreated: number;
+}> {
   const { client, seats, write } = input;
   const statesByDistrict = new Map<string, string | null>();
   const candidatesByState = new Map<string, StateCandidate[]>();
@@ -321,7 +425,9 @@ async function resolveSeatHolders(input: {
   if (newCandidateSeats.length > 0) {
     // Two runs must not both look, find nobody, and create the same person.
     // Held until COMMIT or ROLLBACK.
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('manual-officeholder-roster:new_candidate'))");
+    await client.query(
+      "SELECT pg_advisory_xact_lock(hashtext('manual-officeholder-roster:new_candidate'))",
+    );
     const districts = await client.query<{ id: string; state: string | null }>(
       `
         SELECT
@@ -330,7 +436,7 @@ async function resolveSeatHolders(input: {
         FROM public.districts
         WHERE id = ANY($1::uuid[])
       `,
-      [uniqueIds(newCandidateSeats.map((seat) => seat.district_id))]
+      [uniqueIds(newCandidateSeats.map((seat) => seat.district_id))],
     );
     for (const row of districts.rows) {
       statesByDistrict.set(row.id, row.state);
@@ -358,17 +464,23 @@ async function resolveSeatHolders(input: {
     if (!state) {
       throw new Error(
         `${label} district_id ${seat.district_id} has no state in public.districts, so new_candidate ` +
-          `${person.display_name} cannot be matched or created; use candidate_id`
+          `${person.display_name} cannot be matched or created; use candidate_id`,
       );
     }
     const fullName = nameKey(`${person.first_name} ${person.last_name}`);
     if (fullName.length === 0) {
       throw new Error(
         `${label} new_candidate ${person.display_name} has no letters or digits (a-z, 0-9) in first_name and ` +
-          `last_name to match on; use candidate_id`
+          `last_name to match on; use candidate_id`,
       );
     }
-    const personNames = [fullName, nameKey(person.display_name)].filter((name) => name.length > 0);
+    const personNames = [fullName, nameKey(person.display_name)].filter(
+      (name) => name.length > 0,
+    );
+    const personDetails = [
+      nameDetail(`${person.first_name} ${person.last_name}`, person.last_name),
+      nameDetail(person.display_name, person.last_name),
+    ];
 
     let stateCandidates = candidatesByState.get(state);
     if (!stateCandidates) {
@@ -376,12 +488,20 @@ async function resolveSeatHolders(input: {
       candidatesByState.set(state, stateCandidates);
     }
 
-    const matches = stateCandidates.filter((row) => personNames.some((name) => row.names.has(name)));
+    const matches = stateCandidates.filter(
+      (row) =>
+        personNames.some((name) => row.names.has(name)) &&
+        !row.details.some((detail) =>
+          personDetails.some((own) => nameDetailsConflict(detail, own)),
+        ),
+    );
     if (matches.length > 1) {
-      const ids = matches.map((row) => row.id ?? `the new candidate from ${row.created_by}`);
+      const ids = matches.map(
+        (row) => row.id ?? `the new candidate from ${row.created_by}`,
+      );
       throw new Error(
         `${label} new_candidate ${person.display_name} matches more than one live candidate in ${state} ` +
-          `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate`
+          `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate`,
       );
     }
 
@@ -404,20 +524,23 @@ async function resolveSeatHolders(input: {
             canonicalizeParty(person.party),
             state,
             JSON.stringify([person.source_url]),
-          ]
+          ],
         );
         id = inserted.rows[0]?.id ?? null;
         if (!id) {
-          throw new Error(`${label} new_candidate ${person.display_name}: insert into public.candidates returned no id`);
+          throw new Error(
+            `${label} new_candidate ${person.display_name}: insert into public.candidates returned no id`,
+          );
         }
       }
-      candidate = { id, names: new Set(), created_by: label };
+      candidate = { id, names: new Set(), details: [], created_by: label };
       stateCandidates.push(candidate);
       candidatesCreated += 1;
     }
     for (const name of personNames) {
       candidate.names.add(name);
     }
+    candidate.details.push(...personDetails);
 
     resolved.push({
       seat,
@@ -425,7 +548,8 @@ async function resolveSeatHolders(input: {
         candidate_id: candidate.id,
         candidate_action: candidate.created_by ? "created" : "matched",
         new_candidate_name: person.display_name,
-        holder_key: candidate.id ?? `new candidate from ${candidate.created_by}`,
+        holder_key:
+          candidate.id ?? `new candidate from ${candidate.created_by}`,
       },
     });
   }
@@ -433,7 +557,10 @@ async function resolveSeatHolders(input: {
   return { resolved, candidatesCreated };
 }
 
-async function lockSeatTerms(client: PoolClient, seat: OfficeholderRosterSeat): Promise<SeatTermRow[]> {
+async function lockSeatTerms(
+  client: PoolClient,
+  seat: OfficeholderRosterSeat,
+): Promise<SeatTermRow[]> {
   // Instants come back as UTC ISO strings, the same form the contract emits.
   const result = await client.query<Omit<SeatTermRow, "holder_key">>(
     `
@@ -448,7 +575,7 @@ async function lockSeatTerms(client: PoolClient, seat: OfficeholderRosterSeat): 
         AND seat_label = $3
       FOR UPDATE
     `,
-    [seat.office_id, seat.district_id, seat.seat_label]
+    [seat.office_id, seat.district_id, seat.seat_label],
   );
   return result.rows.map((row) => ({ ...row, holder_key: row.candidate_id }));
 }
@@ -460,7 +587,7 @@ async function lockSeatTerms(client: PoolClient, seat: OfficeholderRosterSeat): 
 // close instead of stretching the row back over the successor.
 function termEndBeforePayloadSuccessor(
   seat: OfficeholderRosterSeat,
-  seats: readonly OfficeholderRosterSeat[]
+  seats: readonly OfficeholderRosterSeat[],
 ): string {
   const start = Date.parse(seat.term_start);
   let termEnd = seat.term_end;
@@ -494,26 +621,34 @@ async function applySeat(input: {
   const start = Date.parse(seat.term_start);
 
   const same = terms.find(
-    (term) => Date.parse(term.term_start) === start && term.holder_key === holder.holder_key
+    (term) =>
+      Date.parse(term.term_start) === start &&
+      term.holder_key === holder.holder_key,
   );
-  const termEnd = same ? termEndBeforePayloadSuccessor(seat, seats) : seat.term_end;
+  const termEnd = same
+    ? termEndBeforePayloadSuccessor(seat, seats)
+    : seat.term_end;
   const end = Date.parse(termEnd);
 
   const outgoing = same
     ? undefined
-    : terms.find((term) => Date.parse(term.term_start) < start && Date.parse(term.term_end) > start);
+    : terms.find(
+        (term) =>
+          Date.parse(term.term_start) < start &&
+          Date.parse(term.term_end) > start,
+      );
   const conflict = terms.find(
     (term) =>
       term !== same &&
       term !== outgoing &&
       Date.parse(term.term_start) < end &&
-      Date.parse(term.term_end) > start
+      Date.parse(term.term_end) > start,
   );
   if (conflict) {
     throw new Error(
       `${label} overlaps an existing term for the same seat ` +
         `(term ${conflict.id ?? "from this payload"}, holder ${conflict.holder_key ?? "vacancy"}, ` +
-        `${conflict.term_start} to ${conflict.term_end}); fix that row or the payload dates`
+        `${conflict.term_start} to ${conflict.term_end}); fix that row or the payload dates`,
     );
   }
 
@@ -541,7 +676,7 @@ async function applySeat(input: {
             updated_at = now()
           WHERE id = $1::uuid
         `,
-        [same.id, termEnd, seat.source_url, seat.verified_at]
+        [same.id, termEnd, seat.source_url, seat.verified_at],
       );
     }
     same.term_end = termEnd;
@@ -559,7 +694,7 @@ async function applySeat(input: {
             updated_at = now()
           WHERE id = $1::uuid
         `,
-        [outgoing.id, seat.term_start]
+        [outgoing.id, seat.term_start],
       );
     }
     outgoing.term_end = seat.term_start;
@@ -586,7 +721,7 @@ async function applySeat(input: {
         holder.candidate_action === null,
         seat.source_url,
         seat.verified_at,
-      ]
+      ],
     );
     id = inserted.rows[0]?.id ?? null;
   }
@@ -601,7 +736,9 @@ async function applySeat(input: {
   return {
     ...change,
     action: "insert",
-    closed: outgoing ? { candidate_id: outgoing.candidate_id, term_start: outgoing.term_start } : null,
+    closed: outgoing
+      ? { candidate_id: outgoing.candidate_id, term_start: outgoing.term_start }
+      : null,
   };
 }
 
@@ -612,7 +749,9 @@ export async function runManualOfficeholderRosterWrite(input: {
 }): Promise<ManualOfficeholderRosterWriteResult> {
   const parsed = parseOfficeholderRosterPayload(input.rawPayload);
   if (!parsed.ok) {
-    throw new Error(`Officeholder roster payload failed validation: ${parsed.reason}`);
+    throw new Error(
+      `Officeholder roster payload failed validation: ${parsed.reason}`,
+    );
   }
   const { seats } = parsed.payload;
   const { write } = input.options;
@@ -621,18 +760,36 @@ export async function runManualOfficeholderRosterWrite(input: {
   try {
     await client.query("BEGIN");
     await assertReferencesExist(client, seats);
-    const { resolved, candidatesCreated } = await resolveSeatHolders({ client, seats, write });
+    const { resolved, candidatesCreated } = await resolveSeatHolders({
+      client,
+      seats,
+      write,
+    });
 
     const termsBySeat = new Map<string, SeatTermRow[]>();
     const changes: OfficeholderRosterChange[] = [];
     for (const [index, { seat, holder }] of resolved.entries()) {
-      const seatKey = JSON.stringify([seat.office_id, seat.district_id, seat.seat_label]);
+      const seatKey = JSON.stringify([
+        seat.office_id,
+        seat.district_id,
+        seat.seat_label,
+      ]);
       let terms = termsBySeat.get(seatKey);
       if (!terms) {
         terms = await lockSeatTerms(client, seat);
         termsBySeat.set(seatKey, terms);
       }
-      changes.push(await applySeat({ client, seat, holder, label: `seats[${index}]`, seats, terms, write }));
+      changes.push(
+        await applySeat({
+          client,
+          seat,
+          holder,
+          label: `seats[${index}]`,
+          seats,
+          terms,
+          write,
+        }),
+      );
     }
 
     // A dry run sent no writes; the rollback only releases the locks.
@@ -662,13 +819,19 @@ async function main(): Promise<void> {
   ]);
   loadProjectEnv();
   const options = parseManualOfficeholderRosterScriptArgs(argv);
-  const rawPayload = JSON.parse(await readFile(options.file, "utf8")) as unknown;
+  const rawPayload = JSON.parse(
+    await readFile(options.file, "utf8"),
+  ) as unknown;
 
   const databaseUrl = requireEnv("DATABASE_URL");
   requireLocalDatabaseTarget(databaseUrl);
   const pool = new Pool({ connectionString: databaseUrl });
   try {
-    const result = await runManualOfficeholderRosterWrite({ options, rawPayload, pool });
+    const result = await runManualOfficeholderRosterWrite({
+      options,
+      rawPayload,
+      pool,
+    });
     console.log(JSON.stringify({ file: options.file, ...result }, null, 2));
   } finally {
     await pool.end();
