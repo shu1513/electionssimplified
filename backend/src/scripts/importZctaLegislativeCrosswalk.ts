@@ -69,8 +69,8 @@ export const SLDL_BLOCK_EQUIVALENCY_ZIP_URL =
   "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldl26.zip";
 export const SLDU_BLOCK_EQUIVALENCY_ZIP_URL =
   "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldu26.zip";
-const SLDL_NATIONAL_MEMBER = "NationalSLDL26.txt";
-const SLDU_NATIONAL_MEMBER = "NationalSLDU26.txt";
+export const SLDL_NATIONAL_MEMBER = "NationalSLDL26.txt";
+export const SLDU_NATIONAL_MEMBER = "NationalSLDU26.txt";
 
 // 2020 Decennial Census Redistricting Data (P.L. 94-171): total population
 // of every block in one state. The geography must be written exactly like
@@ -520,7 +520,7 @@ async function fetchWithTimeout(url: string): Promise<Response> {
   return response;
 }
 
-async function downloadBytes(url: string, cachePath: string | null): Promise<Uint8Array> {
+export async function downloadBytes(url: string, cachePath: string | null): Promise<Uint8Array> {
   if (cachePath !== null && (await fileExists(cachePath))) {
     console.log(`Reading ${cachePath}`);
     return new Uint8Array(await readFile(cachePath));

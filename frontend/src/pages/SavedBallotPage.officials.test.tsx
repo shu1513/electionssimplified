@@ -67,3 +67,38 @@ describe("SavedBallotPage wide-screen shortcut and current officials", () => {
     expect(router.state.location.pathname).toBe("/me/ballot");
   });
 });
+
+describe("SavedBallotPage after Michigan's Senate map changed", () => {
+  const HOUSE = { id: "d-house", district_type: "state_lower", name: "State House District 8", state: "MI" };
+  const SENATE = { id: "d-senate", district_type: "state_upper", name: "State Senate District 3", state: "MI" };
+  const ASK = { name: "Enter your address again" };
+
+  beforeEach(() => window.localStorage.clear());
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stubBallot(districts: (typeof HOUSE)[], officials = OFFICIALS) {
+    stubApiRoutes({ ...SIGNED_IN, "/api/me/ballot": { body: { ...TWO_RACES, districts, officials } } });
+  }
+
+  it("asks once for the address when the Senate district was removed", async () => {
+    stubBallot([HOUSE]);
+    const first = renderSavedBallot();
+    expect(await screen.findByRole("link", ASK)).toHaveAttribute("href", "/me/settings");
+    first.unmount();
+
+    renderSavedBallot();
+    await screen.findByRole("heading", { name: "My elections:" });
+    expect(screen.queryByRole("link", ASK)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["the Senate district is saved", [HOUSE, SENATE], OFFICIALS],
+    ["the account is in another state", [{ ...HOUSE, state: "NC" }], OFFICIALS],
+    ["no officials are shown", [HOUSE], []],
+  ])("does not ask when %s", async (_case, districts, officials) => {
+    stubBallot(districts, officials);
+    renderSavedBallot();
+    await screen.findByRole("heading", { name: "My elections:" });
+    expect(screen.queryByRole("link", ASK)).not.toBeInTheDocument();
+  });
+});

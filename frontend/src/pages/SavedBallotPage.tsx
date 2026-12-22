@@ -22,6 +22,7 @@ import { retryDistrictHandoff, useDistrictHandoffStatus } from "../lib/districtH
 import { VerifyPrompt } from "../components/VerifyPrompt";
 import { useDocumentTitle } from "../lib/useDocumentTitle";
 import { track, useTrackBallotResult } from "../lib/usage";
+import { hasSeenSenateMapPrompt, markSenateMapPromptSeen } from "../lib/senateMapPromptSeen";
 
 type SavedBallot = BallotSummary & { matched_address?: string };
 
@@ -222,6 +223,26 @@ export function SavedBallotPage() {
   });
   useTrackBallotResult(ballot, { scope: "exact", partialBanner: false, ambiguousBanner: false });
 
+  // Michigan's Senate lines changed on January 1, 2027. Where an account's
+  // other districts could not settle the new one, its Senate district was
+  // removed (backend updateMichiganSenateUserDistricts.ts); a full address save
+  // always stores one, so a missing one is that case. Asked once per account,
+  // and only beside current officials, the list the senator is missing from.
+  const [askForAddress, setAskForAddress] = useState(false);
+  const savedDistricts = ballot.data?.districts;
+  const senateDistrictMissing =
+    savedDistricts !== undefined &&
+    (ballot.data?.officials?.length ?? 0) > 0 &&
+    savedDistricts.some((district) => district.state === "MI" && district.district_type === "state_lower") &&
+    !savedDistricts.some((district) => district.district_type === "state_upper");
+  const accountId = me?.id;
+  useEffect(() => {
+    if (senateDistrictMissing && accountId !== undefined && !hasSeenSenateMapPrompt(accountId)) {
+      markSenateMapPromptSeen(accountId);
+      setAskForAddress(true);
+    }
+  }, [senateDistrictMissing, accountId]);
+
   // No hide-by-choice filters on the web pages — only the race-type tab
   // slices the list. The shared derivation still serves mobile's filters.
   // Derived before the guards below (empty until the ballot lands) so the
@@ -396,6 +417,15 @@ export function SavedBallotPage() {
         <div className="mb-4">
           <AddressSavedNotice saved={addressSaved} />
         </div>
+      ) : null}
+      {askForAddress && senateDistrictMissing ? (
+        <p className="mb-4 text-sm text-ink-soft">
+          Michigan's Senate map changed.{" "}
+          <Link to="/me/settings" className="underline hover:text-ink">
+            Enter your address again
+          </Link>{" "}
+          to see your state senator.
+        </p>
       ) : null}
       {/* Visible page heading, one step larger than the date group headings
           ("Elections on …") below it — same wording as the public ballot page
