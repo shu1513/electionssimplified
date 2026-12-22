@@ -346,8 +346,11 @@ function isSliverHole(ring: unknown): boolean {
  * boundary check rejects zero-area rings, so drop such holes. A multi-part
  * layer can carry the same slip as a whole piece (Douglas County's MUD
  * Subdivision 4 has a three-point sliver); a piece with no area adds no
- * territory, so it goes too while at least one real piece remains. Only
- * provably degenerate rings go; any other malformed ring stays and fails the
+ * territory, so it goes too while at least one real piece remains. The
+ * boundary check sums a ring's area in full-size coordinates, where rounding
+ * can read a speck as zero that isDegenerateRing does not (Greenville NC's
+ * District 1), so a sliver piece the check would refuse goes as well. Only
+ * such rings go; any other malformed ring stays and fails the
  * boundary check. A single polygon's outer ring is never touched. */
 export function dropDegenerateHoles(geometry: unknown): unknown {
   if (!isRecord(geometry) || !Array.isArray(geometry.coordinates)) return geometry;
@@ -357,7 +360,8 @@ export function dropDegenerateHoles(geometry: unknown): unknown {
   if (geometry.type === "Polygon") return { ...geometry, coordinates: clean(geometry.coordinates) };
   if (geometry.type === "MultiPolygon") {
     const pieces = geometry.coordinates.map(clean);
-    const real = pieces.filter((polygon) => !Array.isArray(polygon) || !isDegenerateRing(polygon[0]));
+    const real = pieces.filter((polygon) => !Array.isArray(polygon) || !(isDegenerateRing(polygon[0]) ||
+      (isSliverHole(polygon[0]) && !isValidLocalBoundaryGeometry({ type: "Polygon", coordinates: [polygon[0]] }))));
     return { ...geometry, coordinates: real.length > 0 ? real : pieces };
   }
   return geometry;
@@ -365,14 +369,18 @@ export function dropDegenerateHoles(geometry: unknown): unknown {
 
 class ArcGisQueryError extends Error {}
 
-function ringArea(ring: number[][]): number {
+function signedRingArea(ring: number[][]): number {
   let twice = 0;
   for (let index = 1; index < ring.length; index += 1) {
     const [ax = 0, ay = 0] = ring[index - 1] as number[];
     const [bx = 0, by = 0] = ring[index] as number[];
     twice += ax * by - bx * ay;
   }
-  return Math.abs(twice) / 2;
+  return twice / 2;
+}
+
+function ringArea(ring: number[][]): number {
+  return Math.abs(signedRingArea(ring));
 }
 
 function ringContainsPoint(ring: number[][], point: number[]): boolean {
@@ -386,12 +394,48 @@ function ringContainsPoint(ring: number[][], point: number[]): boolean {
   return inside;
 }
 
+/** A point strictly inside the ring: halfway between the first two crossings
+ * of a horizontal line that passes through no vertex. A ring's own vertices
+ * will not do, since a hole may touch its outer ring at one. */
+function ringInteriorPoint(ring: number[][]): number[] | null {
+  const ys = [...new Set(ring.map((point) => point[1] ?? 0))].sort((a, b) => a - b);
+  const middle = Math.floor(ys.length / 2);
+  if (middle === 0) return null;
+  const y = ((ys[middle - 1] as number) + (ys[middle] as number)) / 2;
+  const crossings: number[] = [];
+  for (let index = 1; index < ring.length; index += 1) {
+    const [ax = 0, ay = 0] = ring[index - 1] as number[];
+    const [bx = 0, by = 0] = ring[index] as number[];
+    if ((ay > y) !== (by > y)) crossings.push((bx - ax) * (y - ay) / (by - ay) + ax);
+  }
+  crossings.sort((a, b) => a - b);
+  return crossings.length < 2 ? null : [((crossings[0] as number) + (crossings[1] as number)) / 2, y];
+}
+
+function polygonContainsPoint(polygon: number[][][], point: number[]): boolean {
+  return ringContainsPoint(polygon[0] as number[][], point) &&
+    !polygon.slice(1).some((hole) => ringContainsPoint(hole, point));
+}
+
+/** True when one piece of the feature lies on another piece's land and runs
+ * the opposite way round: a hole the server returned as a piece of its own. */
+function hasFilledHole(polygons: number[][][][]): boolean {
+  const pieces = polygons.filter((polygon) => Array.isArray(polygon) && Array.isArray(polygon[0]) && polygon[0].length >= 4)
+    .map((polygon) => ({ polygon, area: signedRingArea(polygon[0] as number[][]), point: ringInteriorPoint(polygon[0] as number[][]) }));
+  return pieces.some((inner) => inner.point !== null && pieces.some((outer) =>
+    outer.area * inner.area < 0 && Math.abs(outer.area) > Math.abs(inner.area) &&
+    polygonContainsPoint(outer.polygon, inner.point as number[])));
+}
+
 /** An ArcGIS server groups rings into polygons by orientation, so a layer
  * whose district body was digitized the "wrong" way round comes back as a
  * tiny outer ring with the whole district as its hole (Portland's Council
  * District 4, 2026-11-07: an 85-point island "containing" the 2,845-point
- * district). A hole larger than its outer is that mistake, and the feature's
- * rings are regrouped by containment instead: largest ring first, each
+ * district). A hole larger than its outer is that mistake. The milder form
+ * serves the district as one piece and each of its holes as another, which
+ * fills the holes with land that is not the district's (Elizabeth City NC's
+ * wards 1 and 2, 2026-12-22). Either way the feature's rings are regrouped
+ * by containment instead: largest ring first, each
  * smaller ring a hole of the smallest outer that contains it, otherwise an
  * outer of its own. Features with consistent nesting are left exactly as
  * served, so their reviewed hashes do not move. */
@@ -402,14 +446,13 @@ export function regroupMisnestedRings(geometry: unknown): unknown {
     : geometry.type === "MultiPolygon" ? geometry.coordinates as number[][][][] : [];
   const misnested = polygons.some((polygon) =>
     Array.isArray(polygon) && polygon.length > 1 && polygon.slice(1).some((hole) => ringArea(hole) > ringArea(polygon[0] as number[][])));
-  if (!misnested) return geometry;
+  if (!misnested && !hasFilledHole(polygons)) return geometry;
   const rings = polygons.flat().filter((ring) => Array.isArray(ring) && ring.length >= 4)
     .sort((a, b) => ringArea(b) - ringArea(a));
   const outers: number[][][][] = [];
   for (const ring of rings) {
-    const point = ring[0] as number[];
-    const parent = [...outers].reverse().find((polygon) =>
-      ringContainsPoint(polygon[0] as number[][], point) && !polygon.slice(1).some((hole) => ringContainsPoint(hole, point)));
+    const point = ringInteriorPoint(ring) ?? ring[0] as number[];
+    const parent = [...outers].reverse().find((polygon) => polygonContainsPoint(polygon, point));
     if (parent) parent.push(ring);
     else outers.push([ring]);
   }

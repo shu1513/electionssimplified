@@ -59,6 +59,20 @@ describe("ward boundary payload", () => {
     expect(wardDistrictName(parsed.seat_name_template, "10")).toBe("Austin City Council District 10");
   });
 
+  it("accepts lettered and named seats, keeping a name's spelling", () => {
+    const parsed = parseWardBoundaryImport(payload({
+      seats: [{ seat: "a", source_value: "A" }, { seat: "Northern Inside", source_value: "Northern Inside" }],
+    }));
+    expect(parsed.seats.map((entry) => entry.seat)).toEqual(["A", "Northern Inside"]);
+    expect(wardDistrictKey(parsed.body_key, "Northern Inside")).toBe("TX:AUSTIN:CC:NORTHERN-INSIDE");
+    expect(wardDistrictName("Pasquotank County Board of Commissioners {seat} District", "Northern Inside"))
+      .toBe("Pasquotank County Board of Commissioners Northern Inside District");
+    expect(() => parseWardBoundaryImport(payload({ seats: [{ seat: "At Large", source_value: "x" }] }))).toThrow("seats[0].seat");
+    expect(() => parseWardBoundaryImport(payload({
+      seats: [{ seat: "East", source_value: "1" }, { seat: "EAST", source_value: "2" }],
+    }))).toThrow("repeat a seat label");
+  });
+
   it("combines several source values into one seat as a dissolved layer", () => {
     const parsed = parseWardBoundaryImport(payload({
       seats: [{ seat: "1", source_values: ["1", "2"] }, { seat: "2", source_value: "3" }],
@@ -96,6 +110,16 @@ describe("seat matching", () => {
     expect(seatPattern("2").test("Las Vegas City Council, Ward 2")).toBe(true);
     expect(seatPattern("3").test("Governing Board Member, Trustee Area 3")).toBe(true);
     expect(seatPattern("11").test("Independent School District No. 11 Board Member")).toBe(false);
+  });
+
+  it("reads a named or lettered seat", () => {
+    expect(seatPattern("East").test("Winston-Salem City Council East Ward")).toBe(true);
+    expect(seatPattern("East").test("Winston-Salem City Council, Ward East")).toBe(true);
+    expect(seatPattern("East").test("Winston-Salem City Council Northeast Ward")).toBe(false);
+    expect(seatPattern("Northern Inside").test("Board of Commissioners Northern Inside District")).toBe(true);
+    expect(seatPattern("A").test("Board of Commissioners District A")).toBe(true);
+    expect(seatPattern("A").test("Member of a district board")).toBe(false);
+    expect(seatPattern("A").test("Board of Commissioners District 1A")).toBe(false);
   });
 
   it("leaves at-large titles and unrelated titles alone", () => {

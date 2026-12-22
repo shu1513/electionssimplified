@@ -296,6 +296,14 @@ describe("sliver holes", () => {
       .toEqual({ type: "MultiPolygon", coordinates: [[outer, realHole]] });
   });
 
+  it("drops a speck of a piece whose area rounds to zero in full-size coordinates", () => {
+    // Not collinear about its own first point, yet refused by the boundary check.
+    const speck = [[-77.37, 35.61], [-77.3, 35.61], [-77.37, 35.61 + 1.5e-11], [-77.37, 35.61]];
+    expect(isValidLocalBoundaryGeometry({ type: "Polygon", coordinates: [speck] })).toBe(false);
+    expect(dropDegenerateHoles({ type: "MultiPolygon", coordinates: [[outer], [speck]] }))
+      .toEqual({ type: "MultiPolygon", coordinates: [[outer]] });
+  });
+
   it("never drops an outer ring for being small", () => {
     const tiny = { type: "Polygon", coordinates: [sliver] };
     expect(dropDegenerateHoles(tiny)).toEqual(tiny);
@@ -346,6 +354,35 @@ describe("regroupMisnestedRings", () => {
   it("leaves consistently nested geometry untouched", () => {
     const polygon = { type: "Polygon", coordinates: [ring(0, 0, 10, 10), ring(4, 4, 5, 5)] };
     expect(regroupMisnestedRings(polygon)).toBe(polygon);
+  });
+
+  it("cuts out holes served as pieces of their own, and keeps an island inside a hole", () => {
+    const reversed = (points: number[][]) => [...points].reverse();
+    // The last piece is a separate area that only shares an edge.
+    const served = {
+      type: "MultiPolygon",
+      coordinates: [
+        [ring(0, 0, 10, 10)],
+        [reversed(ring(0, 2, 4, 6))],
+        [ring(1, 3, 2, 4)],
+        [ring(10, 0, 12, 2)],
+      ],
+    };
+    expect(regroupMisnestedRings(served)).toEqual({
+      type: "MultiPolygon",
+      coordinates: [
+        [ring(0, 0, 10, 10), reversed(ring(0, 2, 4, 6))],
+        [ring(10, 0, 12, 2)],
+        [ring(1, 3, 2, 4)],
+      ],
+    });
+  });
+
+  it("leaves separate pieces and overlapping pieces of one orientation as served", () => {
+    const apart = { type: "MultiPolygon", coordinates: [[ring(0, 0, 10, 10)], [[...ring(20, 20, 21, 21)].reverse()]] };
+    expect(regroupMisnestedRings(apart)).toBe(apart);
+    const overlapping = { type: "MultiPolygon", coordinates: [[ring(0, 0, 10, 10)], [ring(4, 4, 5, 5)]] };
+    expect(regroupMisnestedRings(overlapping)).toBe(overlapping);
   });
 
   it("promotes a hole larger than its outer to the outer, and nests the small rings inside it", () => {

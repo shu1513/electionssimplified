@@ -28,7 +28,10 @@ type FetchLike = Parameters<typeof fetchSourceFeatures>[1];
 // trustee area under "School"; only the district row changes.
 
 const BODY_KEY_RE = /^[A-Z]{2}:[A-Z0-9][A-Z0-9_-]*:[A-Z0-9][A-Z0-9_-]*$/;
-const SEAT_RE = /^[0-9]{1,2}[A-Z]?$/;
+// "1", "10", "1A", or a district known by letter ("A").
+const SEAT_RE = /^(?:[0-9]{1,2}[A-Z]?|[A-Z])$/;
+// A district known by name ("Northeast", "Northern Inside"): words of letters.
+const NAMED_SEAT_RE = /^[A-Za-z]{2,}(?: [A-Za-z]{2,}){0,3}$/;
 const JURISDICTION_TYPES = new Set(["place", "county", "school_unified", "school_secondary", "school_elementary"]);
 const DEFAULT_FROM_ELECTION_DATE = "2026-11-01";
 const AT_LARGE_RE = /\bat[-\s]?large\b/i;
@@ -140,8 +143,13 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
   if (!Array.isArray(value.seats) || value.seats.length === 0) throw new Error("seats must list every seat on the map");
   const seats: WardSeat[] = value.seats.map((entry, index) => {
     if (!isRecord(entry) || typeof entry.seat !== "string") throw new Error(`seats[${index}] needs a seat string`);
-    const seat = entry.seat.trim().toUpperCase();
-    if (!SEAT_RE.test(seat)) throw new Error(`seats[${index}].seat must be a number with an optional letter (1, 10, 1A)`);
+    const label = entry.seat.trim();
+    // A name keeps its spelling, since it is shown in the district name.
+    const named = NAMED_SEAT_RE.test(label) && !AT_LARGE_RE.test(label);
+    const seat = named ? label : label.toUpperCase();
+    if (!named && !SEAT_RE.test(seat)) {
+      throw new Error(`seats[${index}].seat must be a number with an optional letter (1, 10, 1A), a letter (A) or a name (Northeast)`);
+    }
     const raw = entry.source_values ?? (entry.source_value === undefined ? undefined : [entry.source_value]);
     if (!Array.isArray(raw) || raw.length === 0 || raw.some((item) => typeof item !== "string" || !item.trim() || item.includes("'"))) {
       throw new Error(`seats[${index}] needs source_value (or source_values) as non-empty unquoted strings`);
@@ -149,7 +157,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
     return { seat, source_values: (raw as string[]).map((item) => item.trim()) };
   });
   const allValues = seats.flatMap((entry) => entry.source_values);
-  if (new Set(seats.map((entry) => entry.seat)).size !== seats.length) throw new Error("seats repeat a seat label");
+  if (new Set(seats.map((entry) => entry.seat.toUpperCase())).size !== seats.length) throw new Error("seats repeat a seat label");
   if (new Set(allValues).size !== allValues.length) throw new Error("seats repeat a source value");
   const source = value.source;
   if (!isRecord(source) || typeof source.seat_field !== "string") throw new Error("source.seat_field is required");
@@ -190,7 +198,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
 }
 
 export function wardDistrictKey(bodyKey: string, seat: string): string {
-  return `${bodyKey}:${seat}`;
+  return `${bodyKey}:${seat.toUpperCase().replaceAll(" ", "-")}`;
 }
 
 export function wardDistrictName(template: string, seat: string): string {
@@ -227,11 +235,17 @@ export async function fetchWardLayer(payload: WardBoundaryImport, fetchImpl?: Fe
  * or "District 1A"; a leading zero ("District 01") is the same seat. The
  * lookbehind keeps a school district's own number ("Independent School
  * District No. 11 Board Member") from reading as a seat, as subDistrictSeat
- * does. */
+ * does. A name may also come first ("Northeast Ward"); a lone letter may not,
+ * since "a district" is ordinary English. */
 export function seatPattern(seat: string): RegExp {
   const escaped = seat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const designator = String.raw`(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)`;
+  if (NAMED_SEAT_RE.test(seat)) {
+    const name = escaped.replaceAll(" ", String.raw`\s+`);
+    return new RegExp(String.raw`\b(?:${designator}\s+${name}|${name}\s+${designator})\b`, "i");
+  }
   return new RegExp(
-    String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`,
+    String.raw`(?<!school\s+(?:administrative\s+)?)\b${designator}\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`,
     "i"
   );
 }
