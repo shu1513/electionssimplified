@@ -10,6 +10,7 @@ import {
   wardDistrictKey,
   wardDistrictName,
 } from "../../../src/pipeline/address/wardBoundaryImport.js";
+import { pointInVerifiedLocalBoundary } from "../../../src/pipeline/address/localSpecialDistrictEligibility.js";
 
 const square = (index: number) => {
   const lon = -97.8 + index * 0.02;
@@ -189,6 +190,71 @@ describe("ward layer fetch", () => {
 
 type Call = { sql: string; params: unknown[] };
 
+describe("wards trimmed to another area", () => {
+  const box = (west: number, south: number, east: number, north: number) =>
+    [[west, south], [east, south], [east, north], [west, north], [west, south]];
+  const trimTo = {
+    kind: "arcgis", url: "https://gis.example.gov/arcgis/rest/services/Schools/FeatureServer/6", field: "NAME", value: "City Schools",
+  };
+  const fetchTrimmed = (limit: unknown) => vi.fn(async (url: URL) => ({
+    ok: true,
+    status: 200,
+    json: async () => String(url).includes("/Schools/")
+      ? { type: "FeatureCollection", features: [{ type: "Feature", properties: { NAME: "City Schools" }, geometry: limit }] }
+      : featureCollection(["1", "2", "10"]),
+  }));
+  const layerFor = async (limit: unknown) =>
+    fetchWardLayer(parseWardBoundaryImport(payload({ trim_to: trimTo })), fetchTrimmed(limit));
+  // Covers the west half of ward 1 and all of the other two.
+  const twoPieces = { type: "MultiPolygon", coordinates: [[box(-97.81, 30.19, -97.795, 30.22)], [box(-97.785, 30.19, -97.74, 30.22)]] };
+
+  it("keeps only the land inside the area", async () => {
+    const [first, second] = (await layerFor(twoPieces)).boundaries;
+    const inFirst = (lng: number) => pointInVerifiedLocalBoundary({ lng, lat: 30.205 }, first?.geometry, first?.exclusion_geometry);
+    expect(inFirst(-97.798)).toBe(true);
+    expect(inFirst(-97.792)).toBe(false);
+    // The trimmed line keeps the same 25 m margin as the ward's own lines.
+    expect(inFirst(-97.7951)).toBe(false);
+    expect(first?.kept_percent).toBe(50);
+    expect(first?.geometry).toEqual(square(0));
+    expect(second?.kept_percent).toBe(100);
+    expect(pointInVerifiedLocalBoundary({ lng: -97.775, lat: 30.205 }, second?.geometry, second?.exclusion_geometry)).toBe(true);
+  });
+
+  it("leaves out a hole in the area but keeps an island inside that hole", async () => {
+    const [first] = (await layerFor({
+      type: "MultiPolygon",
+      coordinates: [
+        [box(-97.81, 30.19, -97.74, 30.22), box(-97.798, 30.202, -97.792, 30.208)],
+        [box(-97.796, 30.204, -97.794, 30.206)],
+      ],
+    })).boundaries;
+    const inFirst = (lng: number, lat: number) =>
+      pointInVerifiedLocalBoundary({ lng, lat }, first?.geometry, first?.exclusion_geometry);
+    expect(inFirst(-97.799, 30.201)).toBe(true);
+    expect(inFirst(-97.797, 30.205)).toBe(false);
+    expect(inFirst(-97.795, 30.205)).toBe(true);
+  });
+
+  it("changes the hash only when a map is trimmed, and stores both sources", async () => {
+    const parsed = parseWardBoundaryImport(payload({ trim_to: trimTo }));
+    const layer = await layerFor(twoPieces);
+    const whole = await fetchWardLayer(parseWardBoundaryImport(payload()), fetchOk(featureCollection(["1", "2", "10"])));
+    expect(whole.sourceSha256).toBe("8f03a2de22e3d53c63c36f0bcf147d53de6cae776a0dbd98368803af37f119e0");
+    expect(layer.sourceSha256).not.toBe(whole.sourceSha256);
+    const db = fakeDb();
+    await importWardBoundaries(db, { ...parsed, expected_source_sha256: layer.sourceSha256 }, layer, await planWardElections(db, parsed));
+    const insert = db.calls.find((call) => call.sql.includes("INSERT INTO public.local_special_boundaries"));
+    expect(JSON.parse(String(insert?.params[8]))).toEqual(layer.boundaries[0]?.exclusion_geometry);
+    expect(String(insert?.params[6])).toContain("Trimmed to: https://gis.example.gov/arcgis/rest/services/Schools/FeatureServer/6/query");
+  });
+
+  it("refuses an area that misses a ward, and an incomplete trim_to", async () => {
+    await expect(layerFor({ type: "Polygon", coordinates: [box(-97.785, 30.19, -97.74, 30.22)] })).rejects.toThrow("no land in seat 1");
+    expect(() => parseWardBoundaryImport(payload({ trim_to: { ...trimTo, value: undefined } }))).toThrow("trim_to needs");
+  });
+});
+
 function fakeDb(options: { existingWard?: boolean; clash?: boolean; mixedOffices?: boolean } = {}) {
   const calls: Call[] = [];
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -232,7 +298,7 @@ describe("ward election plan and import", () => {
     expect(plan.seats.find((entry) => entry.seat === "2")?.elections).toEqual([]);
     expect(plan.unmatched.map((entry) => entry.id)).toEqual(["e10"]);
     await expect(importWardBoundaries(db, { ...parsed, expected_source_sha256: "a".repeat(64) },
-      { sourceUrl: "u", sourceSha256: "a".repeat(64), boundaries: [] }, plan)).rejects.toThrow("does not list");
+      { sourceUrl: "u", trimSourceUrl: null, sourceSha256: "a".repeat(64), boundaries: [] }, plan)).rejects.toThrow("does not list");
   });
 
   it("refuses a plan whose seats span two offices unless the payload names one", async () => {
@@ -259,6 +325,7 @@ describe("ward election plan and import", () => {
     expect(boundary?.params[0]).toBe("ward-TX:AUSTIN:CC:1");
     expect(boundary?.sql).toContain("'verified'");
     expect(boundary?.params[7]).toBe(25);
+    expect(boundary?.params[8]).toBeNull();
     const moves = db.calls.filter((call) => call.sql.startsWith("UPDATE public.elections SET district_id"));
     expect(moves.map((call) => call.params)).toEqual([["ward-TX:AUSTIN:CC:1", "e1"], ["ward-TX:AUSTIN:CC:10", "e10"]]);
     const deferral = db.calls.find((call) => call.sql.startsWith("INSERT INTO public.manual_research_deferrals"));

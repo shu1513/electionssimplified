@@ -164,6 +164,14 @@ recorded), Kern High School District, and Jefferson Parish schools (map
 vintage unconfirmed) are still on their whole rows, as are the Florida and
 Maryland boards that vote countywide.
 
+A board that uses another body's wards only inside its own limits adds
+`trim_to` (`kind`, `url`, `field`, `value`): the one official area every
+ward is trimmed to. The ward and area lines are stored as published; the
+land outside the area goes into `exclusion_geometry`, which the address
+lookup already leaves out with the usual edge margin. The dry run prints
+`landKeptPercent` for each seat. Example: Lexington, NC, whose school board
+uses the city wards but only where they lie in the school district.
+
 ## Open questions
 
 - One generic state-board type, or one type per body (BOE, NH Executive
