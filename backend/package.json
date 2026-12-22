@@ -242,6 +242,7 @@
     "import:zcta-county-crosswalk": "tsx src/scripts/importZctaCountyCrosswalk.ts",
     "import:zcta-place-crosswalk": "tsx src/scripts/importZctaPlaceCrosswalk.ts",
     "import:zcta-legislative-crosswalk": "tsx src/scripts/importZctaLegislativeCrosswalk.ts",
+    "users:michigan-senate-2027:update": "tsx src/scripts/updateMichiganSenateUserDistricts.ts",
     "db:seed:office-research-areas": "tsx src/scripts/seedOfficeResearchAreas.ts",
     "db:seed:presidential-cycles": "tsx src/scripts/seedPresidentialCycles.ts",
     "presidential-candidates:roster:enrich": "tsx src/scripts/enrichPresidentialRoster.ts",
