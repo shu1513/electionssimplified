@@ -444,11 +444,25 @@ function onRing(ring: number[][], [px = 0, py = 0]: number[]): boolean {
   });
 }
 
+function ringBox(ring: number[][]): [number, number, number, number] {
+  let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
+  for (const [x = 0, y = 0] of ring) {
+    if (x < west) west = x;
+    if (x > east) east = x;
+    if (y < south) south = y;
+    if (y > north) north = y;
+  }
+  return [west, south, east, north];
+}
+
 /** Whether a ring lies on the polygon's land, holes excluded. The rings may
  * share points or whole edges, which say nothing about the side, so corners
  * and edge midpoints that sit on the outer line are skipped. */
 function polygonHoldsRing(polygon: number[][][], ring: number[][]): boolean {
   const [outer, ...holes] = polygon as [number[][], ...number[][][]];
+  const [west, south, east, north] = ringBox(outer);
+  const [ringWest, ringSouth, ringEast, ringNorth] = ringBox(ring);
+  if (ringEast < west || ringWest > east || ringNorth < south || ringSouth > north) return false;
   const samples = ring.slice(1).flatMap((point, index) => {
     const [ax = 0, ay = 0] = ring[index] as number[];
     const [bx = 0, by = 0] = point;
@@ -474,6 +488,8 @@ export function nestExplodedHoles(geometry: unknown): unknown {
   // Largest first, so a piece already known to be a hole never owns another.
   for (const piece of [...pieces].sort((a, b) => Math.abs(b.area) - Math.abs(a.area))) {
     if (piece.polygon.length !== 1) continue;
+    // Most maps wind every piece the same way and need no geometry work.
+    if (!pieces.some((other) => Math.sign(other.area) === -Math.sign(piece.area) && Math.abs(other.area) > Math.abs(piece.area))) continue;
     const ring = piece.polygon[0] as number[][];
     const owner = pieces
       .filter((other) => !holes.has(other) && Math.abs(other.area) > Math.abs(piece.area) &&
