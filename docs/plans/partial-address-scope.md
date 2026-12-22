@@ -90,14 +90,21 @@ State legislative rule (`address_zcta_legislative`, decided at import by
   it would knowingly hand the remaining residents a neighbouring district's
   race. 99826 itself has 2 of 657 residents in House District 2, so it stays
   statewide + county until a street address is entered.
+- Mississippi is the exception to the 2026 files: they carry its court-ordered
+  2025 lines, which the state dropped in 2026 after the U.S. Supreme Court
+  vacated the ruling behind them. The import reads Mississippi from the 2024
+  files (the 2022 lines, back in force) instead. The plan adopted on December
+  11, 2026 (JR 1 and JR 201) is for the 2027 elections and the Legislature
+  seated in January 2028; no Census file carries it yet.
 - Re-run the import (with the matching equivalency files) whenever a state
-  redraws legislative lines. Michigan (Senate), Minnesota and Mississippi
+  redraws legislative lines. Michigan (Senate) and Minnesota
   adopted new plans for 2026; the 2026 files carry them, so e.g. 48186
   (Westland, MI) is undecided for the Senate because 3,541 of its residents
   moved to District 4. Known gap: the exact-address path geocodes with
   vintage `ACS2024_Current`, whose legislative layers are still the 2024
   lines, so a street address in those areas can land in the old district
-  until that vintage is moved to the 2026 layers.
+  until that vintage is moved to the 2026 layers. Moving it would break
+  Mississippi, whose 2026 layers are the dropped 2025 lines.
 
 ## Why this stays small
 

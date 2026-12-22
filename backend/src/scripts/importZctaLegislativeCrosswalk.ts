@@ -34,7 +34,8 @@ import { STATE_FIPS_BY_ABBREVIATION } from "../constants/usStates.js";
 // Sources, all 2020 Census blocks:
 // - ZCTA <-> block relationship file (which blocks make up each ZCTA);
 // - 2026 state legislative block equivalency files (which district each
-//   block belongs to, whole-block, as tabulated by the Census Bureau);
+//   block belongs to, whole-block, as tabulated by the Census Bureau), except
+//   Mississippi, read from the 2024 files (see PRIOR_PLAN_STATE_FIPS);
 // - 2020 Census P1_001N total population per block (Census Data API).
 //
 // Rule (per ZCTA, per chamber; the chambers are decided independently):
@@ -71,6 +72,28 @@ export const SLDU_BLOCK_EQUIVALENCY_ZIP_URL =
   "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldu26.zip";
 const SLDL_NATIONAL_MEMBER = "NationalSLDL26.txt";
 const SLDU_NATIONAL_MEMBER = "NationalSLDU26.txt";
+
+// States whose 2026 equivalency files carry lines that are not in force, so
+// their blocks come from the 2024 files instead.
+//
+// Mississippi: the 2026 files hold the court-ordered 2025 lines (Senate 1, 2,
+// 11, 19, 34, 41, 42, 44, 45; House 16, 22, 36, 39, 41). The U.S. Supreme
+// Court vacated the ruling behind them on May 18, 2026, and the state went
+// back to its 2022 lines: the Senate 34 special election of December 22, 2026
+// was held on them. The 2024 files hold the 2022 lines, as does the
+// exact-address path's geocoder vintage (ACS2024_Current).
+//
+// Mississippi adopted another plan on December 11, 2026 (JR 1 and JR 201,
+// 2026 Third Extraordinary Session), for the 2027 elections and the
+// Legislature seated in January 2028. No Census file carries it yet.
+// https://billstatus.ls.state.ms.us/documents/20263E/html/JR/JR0201PS.htm
+export const PRIOR_PLAN_STATE_FIPS: readonly string[] = ["28"];
+export const PRIOR_SLDL_BLOCK_EQUIVALENCY_ZIP_URL =
+  "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2025/2024-state-legislative-bef/sldl24.zip";
+export const PRIOR_SLDU_BLOCK_EQUIVALENCY_ZIP_URL =
+  "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2025/2024-state-legislative-bef/sldu24.zip";
+const PRIOR_SLDL_NATIONAL_MEMBER = "NationalSLDL24.txt";
+const PRIOR_SLDU_NATIONAL_MEMBER = "NationalSLDU24.txt";
 
 // 2020 Decennial Census Redistricting Data (P.L. 94-171): total population
 // of every block in one state. The geography must be written exactly like
@@ -253,6 +276,31 @@ export function parseBlockEquivalencyFile(text: string): BlockDistricts {
     values[index - 1] = value;
   }
   return { lookup: new BlockLookup(geoids, values), geoids: districtGeoids };
+}
+
+/**
+ * One equivalency file's text with the listed states' blocks taken from
+ * another plan year's file. The two may differ in columns (2024 has two, 2026
+ * six), so the result is reduced to the block GEOID and the district code.
+ */
+export function withStatesFromPriorPlan(current: string, prior: string, stateFipsList: readonly string[]): string {
+  const states = new Set(stateFipsList);
+  const read = (text: string, keep: (stateFips: string) => boolean): string[] => {
+    const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+    const kept = lines.filter((line, index) => index === 0 || (line.length > 0 && keep(line.slice(0, 2))));
+    return kept.map((line) => `${line.slice(0, line.indexOf(","))},${line.slice(line.lastIndexOf(",") + 1)}`);
+  };
+  const [currentHeader, ...currentLines] = read(current, (stateFips) => !states.has(stateFips));
+  const [priorHeader, ...priorLines] = read(prior, (stateFips) => states.has(stateFips));
+  if (currentHeader !== priorHeader) {
+    throw new Error(`block equivalency files are for different chambers: ${currentHeader} and ${priorHeader}`);
+  }
+  for (const stateFips of states) {
+    if (!priorLines.some((line) => line.startsWith(stateFips))) {
+      throw new Error(`the prior block equivalency file has no blocks for state ${stateFips}`);
+    }
+  }
+  return [currentHeader, ...currentLines, ...priorLines].join("\n");
 }
 
 export type BlockPopulationEntry = { blockGeoid: number; population: number };
@@ -641,10 +689,18 @@ async function main(): Promise<void> {
 
   const cachePath = (name: string): string | null => (dataDir === null ? null : `${dataDir}/${name}`);
   const lower = parseBlockEquivalencyFile(
-    await readEquivalencyZip(SLDL_BLOCK_EQUIVALENCY_ZIP_URL, SLDL_NATIONAL_MEMBER, cachePath("sldl26.zip"))
+    withStatesFromPriorPlan(
+      await readEquivalencyZip(SLDL_BLOCK_EQUIVALENCY_ZIP_URL, SLDL_NATIONAL_MEMBER, cachePath("sldl26.zip")),
+      await readEquivalencyZip(PRIOR_SLDL_BLOCK_EQUIVALENCY_ZIP_URL, PRIOR_SLDL_NATIONAL_MEMBER, cachePath("sldl24.zip")),
+      PRIOR_PLAN_STATE_FIPS
+    )
   );
   const upper = parseBlockEquivalencyFile(
-    await readEquivalencyZip(SLDU_BLOCK_EQUIVALENCY_ZIP_URL, SLDU_NATIONAL_MEMBER, cachePath("sldu26.zip"))
+    withStatesFromPriorPlan(
+      await readEquivalencyZip(SLDU_BLOCK_EQUIVALENCY_ZIP_URL, SLDU_NATIONAL_MEMBER, cachePath("sldu26.zip")),
+      await readEquivalencyZip(PRIOR_SLDU_BLOCK_EQUIVALENCY_ZIP_URL, PRIOR_SLDU_NATIONAL_MEMBER, cachePath("sldu24.zip")),
+      PRIOR_PLAN_STATE_FIPS
+    )
   );
   console.log(`${lower.lookup.size} blocks with a lower-chamber district; ${upper.lookup.size} with an upper-chamber district`);
   const population = await loadBlockPopulations(dataDir, env.CENSUS_API_KEYS);

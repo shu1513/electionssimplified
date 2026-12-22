@@ -7,7 +7,9 @@ import {
   parseBlockEquivalencyFile,
   parseBlockPopulationResponse,
   parseRelationshipHeader,
+  PRIOR_PLAN_STATE_FIPS,
   SPLIT_BLOCK_GEOIDS,
+  withStatesFromPriorPlan,
   ZctaLegislativeAccumulator,
 } from "../../src/scripts/importZctaLegislativeCrosswalk.js";
 
@@ -93,6 +95,32 @@ describe("parseBlockEquivalencyFile", () => {
     expect(() =>
       parseBlockEquivalencyFile("GEOID,SLDLST\n020130001001000,037\n020130001001000,038")
     ).toThrow(/appears twice/);
+  });
+});
+
+describe("withStatesFromPriorPlan", () => {
+  // 200 Forrest St, Hattiesburg: Senate 45 on the voided 2025 lines, Senate 34
+  // on the lines in force.
+  const HATTIESBURG_BLOCK = "280350011002000";
+  const CURRENT = [
+    "GEOID,STATEFP,COUNTYFP,TRACTCE,BLOCKCE,SLDUST",
+    `${HATTIESBURG_BLOCK},28,035,001100,2000,045`,
+    "261630001001000,26,163,000100,1000,003",
+  ].join("\r\n");
+  const PRIOR = ["\uFEFFGEOID,SLDUST", `${HATTIESBURG_BLOCK},034`, "261630001001000,008"].join("\n");
+
+  it("takes Mississippi from the 2024 plan and every other state from the 2026 one", () => {
+    expect(PRIOR_PLAN_STATE_FIPS).toEqual(["28"]);
+    const parsed = parseBlockEquivalencyFile(withStatesFromPriorPlan(CURRENT, PRIOR, PRIOR_PLAN_STATE_FIPS));
+
+    expect(parsed.lookup.size).toBe(2);
+    expect(parsed.geoids[parsed.lookup.get(Number(HATTIESBURG_BLOCK))!]).toBe("28034");
+    expect(parsed.geoids[parsed.lookup.get(261630001001000)!]).toBe("26003");
+  });
+
+  it("refuses files for different chambers and a prior file without the state", () => {
+    expect(() => withStatesFromPriorPlan(CURRENT, PRIOR.replace("SLDUST", "SLDLST"), ["28"])).toThrow(/different chambers/);
+    expect(() => withStatesFromPriorPlan(CURRENT, "GEOID,SLDUST\n261630001001000,008", ["28"])).toThrow(/no blocks for state 28/);
   });
 });
 
