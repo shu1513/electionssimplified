@@ -5,9 +5,11 @@ import { isValidLocalBoundaryGeometry } from "../../../src/pipeline/address/loca
 import {
   extractEmbeddedFeatureCollection,
   fetchLocalBoundarySource,
+  fetchSourceFeatures,
   insertReviewedLocalBoundary,
   dropDegenerateHoles,
   kmlZipToFeatureCollection,
+  nestExplodedHoles,
   parseLocalBoundaryImport,
   regroupMisnestedRings,
 } from "../../../src/pipeline/address/localSpecialBoundaryImport.js";
@@ -336,6 +338,61 @@ describe("degenerate holes", () => {
     const geometry = { type: "Polygon", coordinates: [outer, bowtie] };
     expect(dropDegenerateHoles(geometry)).toEqual(geometry);
     expect(isValidLocalBoundaryGeometry(geometry)).toBe(false);
+  });
+});
+
+describe("nestExplodedHoles", () => {
+  const ring = (minLon: number, minLat: number, maxLon: number, maxLat: number, clockwise: boolean) => {
+    const points = square(minLon, minLat, maxLon, maxLat).coordinates[0] as number[][];
+    return clockwise ? [...points].reverse() : points;
+  };
+  const land = ring(-76.3, 36.2, -76.2, 36.3, true);
+  const hole = ring(-76.28, 36.22, -76.22, 36.28, false);
+  const island = ring(-76.26, 36.24, -76.24, 36.26, true);
+  const islandHole = ring(-76.255, 36.245, -76.245, 36.255, false);
+  const elsewhere = ring(-76.1, 36.2, -76.0, 36.3, true);
+
+  it("puts a hole served as its own piece back into the land around it", () => {
+    expect(nestExplodedHoles({ type: "MultiPolygon", coordinates: [[hole], [land]] }))
+      .toEqual({ type: "Polygon", coordinates: [land, hole] });
+  });
+
+  it("keeps an island as land and gives its hole to the island", () => {
+    expect(nestExplodedHoles({ type: "MultiPolygon", coordinates: [[land], [hole], [island], [islandHole], [elsewhere]] }))
+      .toEqual({ type: "MultiPolygon", coordinates: [[land, hole], [island, islandHole], [elsewhere]] });
+  });
+
+  it("returns every other shape exactly as served", () => {
+    for (const geometry of [
+      { type: "Polygon", coordinates: [land, hole] },
+      { type: "MultiPolygon", coordinates: [[land, hole], [island], [elsewhere]] },
+      // Opposite winding alone is not a hole: this piece is not inside another.
+      { type: "MultiPolygon", coordinates: [[land], [[...elsewhere].reverse()]] },
+      null,
+    ]) expect(nestExplodedHoles(geometry)).toBe(geometry);
+  });
+
+  it("runs on ArcGIS layers only", async () => {
+    const geometry = { type: "MultiPolygon", coordinates: [[land], [hole]] };
+    const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({
+      type: "FeatureCollection", features: [{ type: "Feature", properties: { W: "1" }, geometry }],
+    }) });
+    const match = { field: "W", values: ["1"] };
+    const arcgis = await fetchSourceFeatures({ kind: "arcgis", url: LAYER, match }, fetchImpl);
+    expect(arcgis.features[0]?.geometry).toEqual({ type: "Polygon", coordinates: [land, hole] });
+    const file = await fetchSourceFeatures({ kind: "geojson", url: "https://example.gov/w.geojson", match }, fetchImpl);
+    expect(file.features[0]?.geometry).toEqual(geometry);
+  });
+});
+
+describe("unusable sliver pieces", () => {
+  it("drops a speck the boundary check cannot use and keeps a small usable piece", () => {
+    const real = square(-77.4, 35.5, -77.3, 35.6).coordinates;
+    const speck = [[[-77.35, 35.7], [-77.349999, 35.7], [-77.35, 35.7000005], [-77.35, 35.7]]];
+    const small = square(-77.2, 35.5, -77.19999, 35.50001).coordinates;
+    expect(isValidLocalBoundaryGeometry({ type: "Polygon", coordinates: speck })).toBe(false);
+    expect(dropDegenerateHoles({ type: "MultiPolygon", coordinates: [real, speck, small] }))
+      .toEqual({ type: "MultiPolygon", coordinates: [real, small] });
   });
 });
 

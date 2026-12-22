@@ -29,6 +29,7 @@ type FetchLike = Parameters<typeof fetchSourceFeatures>[1];
 
 const BODY_KEY_RE = /^[A-Z]{2}:[A-Z0-9][A-Z0-9_-]*:[A-Z0-9][A-Z0-9_-]*$/;
 const SEAT_RE = /^[0-9]{1,2}[A-Z]?$/;
+const NAMED_SEAT_RE = /^[A-Za-z]+(?:[ -][A-Za-z]+)*$/;
 const JURISDICTION_TYPES = new Set(["place", "county", "school_unified", "school_secondary", "school_elementary"]);
 const DEFAULT_FROM_ELECTION_DATE = "2026-11-01";
 const AT_LARGE_RE = /\bat[-\s]?large\b/i;
@@ -47,6 +48,9 @@ export type WardBoundaryImport = {
   review_note: string;
   edge_margin_meters: number;
   source: BoundarySourceSpec;
+  /** The body's seats go by a letter or a name (District A, Northeast Ward)
+   * instead of a number. Needs `office`, since words match titles loosely. */
+  named_seats: boolean;
   seats: WardSeat[];
   /** Catalog office of the seats to move (for example "City Council
    * Member"); when absent, every matched election must share one office. */
@@ -137,11 +141,18 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
   if (typeof margin !== "number" || !Number.isFinite(margin) || margin < 0 || margin > LOCAL_BOUNDARY_MARGIN_METERS) {
     throw new Error(`edge_margin_meters must be a number from 0 to ${LOCAL_BOUNDARY_MARGIN_METERS}`);
   }
+  if (value.named_seats !== undefined && typeof value.named_seats !== "boolean") {
+    throw new Error("named_seats must be true or false");
+  }
+  const named = value.named_seats === true;
   if (!Array.isArray(value.seats) || value.seats.length === 0) throw new Error("seats must list every seat on the map");
   const seats: WardSeat[] = value.seats.map((entry, index) => {
     if (!isRecord(entry) || typeof entry.seat !== "string") throw new Error(`seats[${index}] needs a seat string`);
-    const seat = entry.seat.trim().toUpperCase();
-    if (!SEAT_RE.test(seat)) throw new Error(`seats[${index}].seat must be a number with an optional letter (1, 10, 1A)`);
+    const seat = named ? entry.seat.trim() : entry.seat.trim().toUpperCase();
+    if (named && (!NAMED_SEAT_RE.test(seat) || seat.length > 40)) {
+      throw new Error(`seats[${index}].seat must be a letter or plain words when named_seats is true (A, Northeast)`);
+    }
+    if (!named && !SEAT_RE.test(seat)) throw new Error(`seats[${index}].seat must be a number with an optional letter (1, 10, 1A)`);
     const raw = entry.source_values ?? (entry.source_value === undefined ? undefined : [entry.source_value]);
     if (!Array.isArray(raw) || raw.length === 0 || raw.some((item) => typeof item !== "string" || !item.trim() || item.includes("'"))) {
       throw new Error(`seats[${index}] needs source_value (or source_values) as non-empty unquoted strings`);
@@ -149,7 +160,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
     return { seat, source_values: (raw as string[]).map((item) => item.trim()) };
   });
   const allValues = seats.flatMap((entry) => entry.source_values);
-  if (new Set(seats.map((entry) => entry.seat)).size !== seats.length) throw new Error("seats repeat a seat label");
+  if (new Set(seats.map((entry) => seatKey(entry.seat))).size !== seats.length) throw new Error("seats repeat a seat label");
   if (new Set(allValues).size !== allValues.length) throw new Error("seats repeat a source value");
   const source = value.source;
   if (!isRecord(source) || typeof source.seat_field !== "string") throw new Error("source.seat_field is required");
@@ -172,6 +183,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
   if (office !== null && (typeof office !== "string" || office.trim().length < 3)) {
     throw new Error("office must be a catalog office name");
   }
+  if (named && office === null) throw new Error("named_seats needs the body's catalog office name in office");
   return {
     state,
     jurisdiction: { district_type: jurisdiction.district_type, geoid_compact: jurisdiction.geoid_compact },
@@ -182,6 +194,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
     review_note: value.review_note.trim(),
     edge_margin_meters: margin,
     source: spec,
+    named_seats: named,
     seats,
     office: office === null ? null : office.trim(),
     from_election_date: fromDate,
@@ -189,8 +202,12 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
   };
 }
 
+function seatKey(seat: string): string {
+  return seat.toUpperCase().replace(/ /g, "-");
+}
+
 export function wardDistrictKey(bodyKey: string, seat: string): string {
-  return `${bodyKey}:${seat}`;
+  return `${bodyKey}:${seatKey(seat)}`;
 }
 
 export function wardDistrictName(template: string, seat: string): string {
@@ -227,18 +244,21 @@ export async function fetchWardLayer(payload: WardBoundaryImport, fetchImpl?: Fe
  * or "District 1A"; a leading zero ("District 01") is the same seat. The
  * lookbehind keeps a school district's own number ("Independent School
  * District No. 11 Board Member") from reading as a seat, as subDistrictSeat
- * does. */
+ * does. A seat with a word for a name also reads in front of the designator
+ * ("Northeast Ward"); a single letter does not ("a district"). */
 export function seatPattern(seat: string): RegExp {
   const escaped = seat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(
-    String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`,
-    "i"
-  );
+  const after = String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`;
+  const before = String.raw`\b${escaped}\s+(?:ward|district)\b`;
+  return new RegExp(/^[a-z]{2}/i.test(seat) ? `${after}|${before}` : after, "i");
 }
 
 // Any geographic designator at all, used to flag titles the payload's seats
 // do not cover. Mirrors the shape of GEOGRAPHIC_SEAT_PATTERNS.
 const ANY_SEAT_RE = /(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct)\s*(?:no\.?\s*)?#?\s*(?:\d+[a-z]?|[ivxl]+)\b/i;
+
+// The same flag for a body whose seats go by letters or ward names.
+const ANY_NAMED_SEAT_RE = /\b(?:district|ward)\s+[a-z]\b|\b[a-z]+\s+ward\b|\bward\s+[a-z]+\b/i;
 
 export function matchSeat(title: string, seats: readonly WardSeat[]): WardSeat | null {
   if (AT_LARGE_RE.test(title)) return null;
@@ -290,7 +310,8 @@ export async function planWardElections(db: Queryable, payload: WardBoundaryImpo
         election_date: election.election_date,
         office,
       });
-    } else if (!AT_LARGE_RE.test(election.official_ballot_title) && ANY_SEAT_RE.test(election.official_ballot_title)) {
+    } else if (!AT_LARGE_RE.test(election.official_ballot_title) && (ANY_SEAT_RE.test(election.official_ballot_title) ||
+      (payload.named_seats && ANY_NAMED_SEAT_RE.test(election.official_ballot_title)))) {
       unmatched.push({ id: election.id, official_ballot_title: election.official_ballot_title });
     }
   }

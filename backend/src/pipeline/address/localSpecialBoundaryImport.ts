@@ -323,9 +323,9 @@ function isDegenerateRing(ring: unknown): boolean {
  * County's Nov 2026 layer carries 94 such holes on one Hemet trustee area,
  * each a few points and under a square metre; the boundary check rejects
  * the smallest of them as zero-area. */
-const SLIVER_HOLE_AREA_SQ_DEG = 1e-9;
+const SLIVER_AREA_SQ_DEG = 1e-9;
 
-function isSliverHole(ring: unknown): boolean {
+function isSliverRing(ring: unknown): boolean {
   if (!Array.isArray(ring) || ring.length === 0) return false;
   // Bounding-box area bounds the enclosed area from above and, unlike the
   // shoelace sum, cannot read zero for a self-crossing ring of real extent.
@@ -337,27 +337,30 @@ function isSliverHole(ring: unknown): boolean {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   }
-  return (maxX - minX) * (maxY - minY) < SLIVER_HOLE_AREA_SQ_DEG;
+  return (maxX - minX) * (maxY - minY) < SLIVER_AREA_SQ_DEG;
 }
 
 /** Official layers sometimes carry a hole with no area (a digitizing slip:
  * three copies of one point) or with a sliver of area (see
- * SLIVER_HOLE_AREA_SQ_DEG). It removes nothing from the district, but the
+ * SLIVER_AREA_SQ_DEG). It removes nothing from the district, but the
  * boundary check rejects zero-area rings, so drop such holes. A multi-part
  * layer can carry the same slip as a whole piece (Douglas County's MUD
  * Subdivision 4 has a three-point sliver); a piece with no area adds no
- * territory, so it goes too while at least one real piece remains. Only
- * provably degenerate rings go; any other malformed ring stays and fails the
- * boundary check. A single polygon's outer ring is never touched. */
+ * territory, so it goes too while at least one real piece remains, as does a
+ * sliver-sized piece the boundary check cannot use (Greenville NC's District
+ * 1 carries one of about a hundredth of a square metre). Any other malformed
+ * ring stays and fails the boundary check. A single polygon's outer ring is
+ * never touched. */
 export function dropDegenerateHoles(geometry: unknown): unknown {
   if (!isRecord(geometry) || !Array.isArray(geometry.coordinates)) return geometry;
   const clean = (polygon: unknown) => Array.isArray(polygon)
-    ? polygon.filter((ring, index) => index === 0 || (!isDegenerateRing(ring) && !isSliverHole(ring)))
+    ? polygon.filter((ring, index) => index === 0 || (!isDegenerateRing(ring) && !isSliverRing(ring)))
     : polygon;
   if (geometry.type === "Polygon") return { ...geometry, coordinates: clean(geometry.coordinates) };
   if (geometry.type === "MultiPolygon") {
     const pieces = geometry.coordinates.map(clean);
-    const real = pieces.filter((polygon) => !Array.isArray(polygon) || !isDegenerateRing(polygon[0]));
+    const real = pieces.filter((polygon) => !Array.isArray(polygon) || !(isDegenerateRing(polygon[0]) ||
+      (isSliverRing(polygon[0]) && !isValidLocalBoundaryGeometry({ type: "Polygon", coordinates: [polygon[0]] }))));
     return { ...geometry, coordinates: real.length > 0 ? real : pieces };
   }
   return geometry;
@@ -414,6 +417,48 @@ export function regroupMisnestedRings(geometry: unknown): unknown {
     else outers.push([ring]);
   }
   return outers.length === 1 ? { type: "Polygon", coordinates: outers[0] } : { type: "MultiPolygon", coordinates: outers };
+}
+
+function signedArea(ring: number[][]): number {
+  const [ox = 0, oy = 0] = ring[0] ?? [];
+  let twice = 0;
+  for (let index = 1; index < ring.length; index += 1) {
+    const [ax = 0, ay = 0] = ring[index - 1] as number[];
+    const [bx = 0, by = 0] = ring[index] as number[];
+    twice += (ax - ox) * (by - oy) - (bx - ox) * (ay - oy);
+  }
+  return twice / 2;
+}
+
+/** Some ArcGIS servers answer a many-ring feature with every ring as a piece
+ * of its own, so a hole arrives as filled land (Elizabeth City NC's wards,
+ * 2026-12-22). The ring keeps its direction: a one-ring piece that lies
+ * inside a larger piece and winds the other way is that piece's hole. A real
+ * island winds the same way as the land around it and stays a piece.
+ * Features without this pattern are returned exactly as served, so their
+ * reviewed hashes do not move. */
+export function nestExplodedHoles(geometry: unknown): unknown {
+  if (!isRecord(geometry) || geometry.type !== "MultiPolygon" || !Array.isArray(geometry.coordinates)) return geometry;
+  const polygons = geometry.coordinates as number[][][][];
+  if (polygons.some((polygon) => !Array.isArray(polygon) || !Array.isArray(polygon[0]))) return geometry;
+  const pieces = polygons.map((polygon) => ({ polygon: [...polygon], area: signedArea(polygon[0] as number[][]) }));
+  const holes = new Set<(typeof pieces)[number]>();
+  // Largest first, so a piece already known to be a hole never owns another.
+  for (const piece of [...pieces].sort((a, b) => Math.abs(b.area) - Math.abs(a.area))) {
+    if (piece.polygon.length !== 1) continue;
+    const ring = piece.polygon[0] as number[][];
+    const owner = pieces
+      .filter((other) => !holes.has(other) && Math.abs(other.area) > Math.abs(piece.area) &&
+        // A hole may touch its owner's edge, so most points decide.
+        ring.filter((point) => ringContainsPoint(other.polygon[0] as number[][], point)).length * 2 > ring.length)
+      .sort((a, b) => Math.abs(a.area) - Math.abs(b.area))[0];
+    if (!owner || Math.sign(owner.area) === Math.sign(piece.area)) continue;
+    owner.polygon.push(ring);
+    holes.add(piece);
+  }
+  if (holes.size === 0) return geometry;
+  const nested = pieces.filter((piece) => !holes.has(piece)).map((piece) => piece.polygon);
+  return nested.length === 1 ? { type: "Polygon", coordinates: nested[0] } : { type: "MultiPolygon", coordinates: nested };
 }
 
 async function readFeatureCollection(
@@ -482,7 +527,8 @@ export async function fetchSourceFeatures(
     throw new Error(`Official boundary source feature set is incomplete or duplicated (${spec.match.field}; missing: ${missing.join(", ") || "none"}): ${url}`);
   }
   for (const feature of features) {
-    feature.geometry = dropDegenerateHoles(regroupMisnestedRings(feature.geometry));
+    const grouped = regroupMisnestedRings(feature.geometry);
+    feature.geometry = dropDegenerateHoles(spec.kind === "arcgis" ? nestExplodedHoles(grouped) : grouped);
     if (!isValidLocalBoundaryGeometry(feature.geometry)) {
       throw new Error(`Official boundary source returned unusable geometry for ${spec.match.field}=${String((feature.properties as Record<string, unknown>)[spec.match.field])}`);
     }
