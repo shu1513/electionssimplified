@@ -792,6 +792,325 @@ describe("runManualOfficeholderRosterWrite", () => {
     expect(dry.writes()).toHaveLength(0);
   });
 
+  it("creates two candidates for two people whose names differ only by suffix or middle name", async () => {
+    // Wentworth: father and son on the same council. Mount Holly / Gaston: two
+    // David Moores with different middle names. Same first + last name key.
+    const db = fakeDatabase({ candidates: [candidate()] });
+    let nextId = 0;
+    db.client.query.mockImplementation(async (text: string, values: unknown[] = []) => {
+      if (INSERT_CANDIDATE.test(text)) {
+        nextId += 1;
+        return {
+          rows: [{ id: `00000000-0000-4000-8000-00000000010${nextId}` }],
+        };
+      }
+      if (text.includes("FROM public.offices")) return { rows: [{ id: OFFICE_ID }] };
+      if (text.includes("FROM public.districts")) return { rows: [{ id: DISTRICT_ID, state: DISTRICT_STATE }] };
+      if (text.includes("FROM public.candidates") && text.includes("WHERE state = $1")) {
+        return { rows: values[0] === DISTRICT_STATE ? [candidate()] : [] };
+      }
+      if (text.includes("FROM public.candidates")) return { rows: [candidate()] };
+      if (INSERT_TERM.test(text)) return { rows: [{ id: NEW_TERM_ID }] };
+      return { rows: [] };
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: {
+        seats: [
+          newCandidateSeat(
+            {
+              first_name: "Robert",
+              last_name: "Paschal",
+              display_name: "Robert Dennis Paschal Jr.",
+            },
+            { seat_label: "Seat 1" }
+          ),
+          newCandidateSeat(
+            {
+              first_name: "Robert",
+              last_name: "Paschal",
+              display_name: "Robert Dennis Paschal III",
+            },
+            { seat_label: "Seat 2" }
+          ),
+          newCandidateSeat(
+            {
+              first_name: "David",
+              last_name: "Moore",
+              display_name: "David Brent Moore",
+            },
+            { seat_label: "Seat 3" }
+          ),
+          newCandidateSeat(
+            {
+              first_name: "David",
+              last_name: "Moore",
+              display_name: "David Andrew Moore",
+            },
+            { seat_label: "Seat 4" }
+          ),
+        ],
+      },
+      pool: db.pool,
+    });
+
+    expect(result.candidates_created).toBe(4);
+    expect(new Set(result.changes.map((change) => change.candidate_id)).size).toBe(4);
+    expect(result.changes.every((change) => change.candidate_action === "created")).toBe(true);
+  });
+
+  it("still resolves one person whose names add or drop a suffix, middle initial, or nickname", async () => {
+    const db = fakeDatabase();
+    const result = await runManualOfficeholderRosterWrite({
+      options: options({ write: false }),
+      rawPayload: {
+        seats: [
+          newCandidateSeat(
+            {
+              first_name: "Marvin",
+              last_name: "Garris",
+              display_name: "Marvin Dale (Bubba) Garris Jr.",
+            },
+            { seat_label: "Seat 1" }
+          ),
+          newCandidateSeat(
+            {
+              first_name: "Marvin",
+              last_name: "Garris",
+              display_name: "Marvin D. Garris",
+            },
+            { seat_label: "Seat 2" }
+          ),
+          newCandidateSeat(
+            {
+              first_name: "Marvin",
+              last_name: "Garris",
+              display_name: "Marvin Garris Jr.",
+            },
+            { seat_label: "Seat 3" }
+          ),
+        ],
+      },
+      pool: db.pool,
+    });
+
+    expect(result.candidates_created).toBe(1);
+    expect(result.changes.map((change) => change.candidate_action)).toEqual(["created", "created", "created"]);
+  });
+
+  it("reads titles, quoted nicknames, two-word first names and Last, First names the same way every time", async () => {
+    // Each pair is one person and must give one profile.
+    const samePerson: [Record<string, unknown>, Record<string, unknown>][] = [
+      [
+        {
+          first_name: "Anne-Marie",
+          last_name: "Roy",
+          display_name: "Dr. Anne-Marie Roy",
+        },
+        {
+          first_name: "Anne-Marie",
+          last_name: "Roy",
+          display_name: "Dr. Anne-Marie Roy",
+        },
+      ],
+      [
+        {
+          first_name: "Robert",
+          last_name: "Smith",
+          display_name: "Robert 'Bob' James Smith",
+        },
+        {
+          first_name: "Robert",
+          last_name: "Smith",
+          display_name: "Robert James Smith",
+        },
+      ],
+      [
+        {
+          first_name: "Sean",
+          last_name: "O'Brien",
+          display_name: "Sean Patrick O'Brien",
+        },
+        {
+          first_name: "Sean",
+          last_name: "O'Brien",
+          display_name: "Sean P. O'Brien",
+        },
+      ],
+    ];
+    for (const [one, two] of samePerson) {
+      const db = fakeDatabase();
+      const result = await runManualOfficeholderRosterWrite({
+        options: options({ write: false }),
+        rawPayload: {
+          seats: [newCandidateSeat(one, { seat_label: "Seat 1" }), newCandidateSeat(two, { seat_label: "Seat 2" })],
+        },
+        pool: db.pool,
+      });
+      expect(result.candidates_created).toBe(1);
+    }
+
+    // Each pair is two people and must give two profiles.
+    const twoPeople: [Record<string, unknown>, Record<string, unknown>][] = [
+      [
+        {
+          first_name: "David",
+          last_name: "Moore",
+          display_name: "Moore, David Brent",
+        },
+        {
+          first_name: "David",
+          last_name: "Moore",
+          display_name: "Moore, David Andrew",
+        },
+      ],
+      [
+        {
+          first_name: "David",
+          last_name: "Moore",
+          display_name: "David Alan James Moore",
+        },
+        {
+          first_name: "David",
+          last_name: "Moore",
+          display_name: "David Alan Paul Moore",
+        },
+      ],
+      [
+        {
+          first_name: "John",
+          last_name: "Smith",
+          display_name: "John Smith V",
+        },
+        {
+          first_name: "John",
+          last_name: "Smith",
+          display_name: "John Smith VI",
+        },
+      ],
+    ];
+    for (const [one, two] of twoPeople) {
+      const db = fakeDatabase();
+      const result = await runManualOfficeholderRosterWrite({
+        options: options({ write: false }),
+        rawPayload: {
+          seats: [newCandidateSeat(one, { seat_label: "Seat 1" }), newCandidateSeat(two, { seat_label: "Seat 2" })],
+        },
+        pool: db.pool,
+      });
+      expect(result.candidates_created).toBe(2);
+    }
+  });
+
+  it("never links a new_candidate to a stored candidate with a different suffix or middle name", async () => {
+    const db = fakeDatabase({
+      candidates: [
+        candidate({
+          id: OTHER_CANDIDATE_ID,
+          first_name: "Lewis",
+          last_name: "Hoggard",
+          display_name: "Lewis Canonchet Hoggard III",
+        }),
+        candidate({
+          id: SURVIVING_CANDIDATE_ID,
+          first_name: "Mary",
+          last_name: "Van Dyke",
+          display_name: "Mary Ann Van Dyke",
+        }),
+      ],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options({ write: false }),
+      rawPayload: {
+        seats: [
+          newCandidateSeat(
+            {
+              first_name: "Lewis",
+              last_name: "Hoggard",
+              display_name: "Lewis Wynne Hoggard",
+            },
+            { seat_label: "Seat 1" }
+          ),
+          // A two-word last name is not a middle name: this is the stored person.
+          newCandidateSeat(
+            {
+              first_name: "Mary",
+              last_name: "Van Dyke",
+              display_name: "Mary Van Dyke",
+            },
+            { seat_label: "Seat 2" }
+          ),
+        ],
+      },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      candidates_created: 1,
+      changes: [
+        { candidate_id: null, candidate_action: "created" },
+        { candidate_id: SURVIVING_CANDIDATE_ID, candidate_action: "matched" },
+      ],
+    });
+  });
+
+  it("re-runs a payload with two same-name people and matches each to their own stored row", async () => {
+    // What the first run stored for the two Paschals.
+    const JR_ID = "00000000-0000-4000-8000-0000000001a1";
+    const III_ID = "00000000-0000-4000-8000-0000000001a2";
+    const db = fakeDatabase({
+      candidates: [
+        candidate({
+          id: JR_ID,
+          first_name: "Robert",
+          last_name: "Paschal",
+          display_name: "Robert Dennis Paschal Jr.",
+        }),
+        candidate({
+          id: III_ID,
+          first_name: "Robert",
+          last_name: "Paschal",
+          display_name: "Robert Dennis Paschal III",
+        }),
+      ],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options({ write: false }),
+      rawPayload: {
+        seats: [
+          newCandidateSeat(
+            {
+              first_name: "Robert",
+              last_name: "Paschal",
+              display_name: "Robert Dennis Paschal III",
+            },
+            { seat_label: "Seat 2" }
+          ),
+          newCandidateSeat(
+            {
+              first_name: "Robert",
+              last_name: "Paschal",
+              display_name: "Robert Dennis Paschal Jr.",
+            },
+            { seat_label: "Seat 1" }
+          ),
+        ],
+      },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      candidates_created: 0,
+      changes: [
+        { candidate_id: III_ID, candidate_action: "matched" },
+        { candidate_id: JR_ID, candidate_action: "matched" },
+      ],
+    });
+  });
+
   it("matches the candidate it created when the same payload runs again and updates the term", async () => {
     // What the first run stored: the created candidate and their term.
     const db = fakeDatabase({

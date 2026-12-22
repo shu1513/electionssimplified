@@ -21,6 +21,9 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // normalized name in the district's state is linked; two or more is an error
 // (the payload must say which, with candidate_id); none creates a minimal
 // public.candidates row. The same person on several seats resolves once.
+// Sharing a name is not enough when the two names clearly belong to different
+// people: different suffixes (Jr. / III) or different middle names (David
+// Brent Moore / David Andrew Moore) never match; see nameDetailsConflict.
 //
 // Seats are applied in payload order. For each one:
 //   - same seat, same term_start, same holder already stored: refresh
@@ -104,8 +107,19 @@ type StateCandidate = {
   // first_name + " " + last_name and display_name, plus both names from every
   // payload seat already resolved to this person.
   names: Set<string>;
+  // Suffix and middle names from every one of those names, to tell apart two
+  // people who share a name key; see nameDetailsConflict.
+  details: NameDetail[];
   // The payload seat that created this person in this run; null = already stored.
   created_by: string | null;
+};
+
+// What a full name says beyond first + last name.
+type NameDetail = {
+  // Middle names or initials, in order, as name keys (["dennis"], ["d"]).
+  middles: string[];
+  // "jr", "sr", "ii", "iii", "iv", "v" or "vi".
+  suffix: string | null;
 };
 
 // The holder of one payload seat, once new_candidate is resolved.
@@ -133,7 +147,8 @@ function usage(): string {
     "  For a holder with no candidate profile yet, use new_candidate instead of candidate_id:",
     '    "new_candidate": { "first_name": "Jane", "last_name": "Doe", "source_url": "https://..." }',
     '  ("display_name" and "party" are optional). The one live candidate with the same name in the',
-    "  district's state is linked; when there is none, a minimal profile is created.",
+    "  district's state is linked; when there is none, a minimal profile is created. Names whose",
+    "  suffixes (Jr. / III) or middle names differ are different people and never match.",
     "",
     "See backend/src/contracts/officeholderRosterPayloadContract.ts.",
   ].join("\n");
@@ -272,6 +287,87 @@ function nameKey(value: string): string {
   return normalizeCandidateName(value.normalize("NFD").replace(/\p{M}/gu, ""));
 }
 
+const NAME_SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv", "v", "vi"]);
+const NAME_TITLES = new Set(["dr", "mr", "mrs", "ms", "rev", "hon", "judge", "sheriff"]);
+
+function words(value: string): string[] {
+  return nameKey(value)
+    .split(" ")
+    .filter((word) => word.length > 0);
+}
+
+function withoutSuffix(list: string[]): {
+  words: string[];
+  suffix: string | null;
+} {
+  const last = list.at(-1);
+  if (list.length >= 2 && last && NAME_SUFFIXES.has(last)) {
+    return { words: list.slice(0, -1), suffix: last };
+  }
+  return { words: list, suffix: null };
+}
+
+// Reads the suffix and middle names from a full name, given the person's first
+// and last name. Nicknames in parentheses or quotes are left out ("Marvin
+// (Bubba) Garris", "Robert 'Bob' Smith"; an apostrophe inside a word, as in
+// O'Brien, stays), and so are titles (Dr.). "Last, First Middle" is read in
+// that order. Middle names are the words between the first word of the first
+// name and the last name, so a two-word last name (Van Dyke) is never taken
+// for a middle name. The same rule reads every name of a person (a first_name
+// that holds a middle name, "Anne-Marie"), so one person's names agree with
+// each other. A full name that does not start with the first word of the
+// first name and end with the last name gives no middle names.
+function nameDetail(fullName: string, firstName: string, lastName: string): NameDetail {
+  const { words: last, suffix: lastSuffix } = withoutSuffix(words(lastName));
+  const first = words(firstName)[0];
+  let text = fullName.replace(
+    /\([^)]*\)|"[^"]*"|\u201c[^\u201d]*\u201d|(^|\s)['\u2018][^'\u2018\u2019\s][^'\u2018\u2019]*['\u2019](?=\s|$)/g,
+    " "
+  );
+  const comma = text.indexOf(",");
+  if (comma >= 0) {
+    const before = words(text.slice(0, comma));
+    if (before.length > 0 && before.join(" ") === last.join(" ")) {
+      text = `${text.slice(comma + 1)} ${text.slice(0, comma)}`;
+    }
+  }
+  let list = words(text);
+  while (list.length > 0 && NAME_TITLES.has(list[0] ?? "")) {
+    list = list.slice(1);
+  }
+  const { words: core, suffix: fullSuffix } = withoutSuffix(list);
+  const suffix = fullSuffix ?? lastSuffix;
+  const endsWithLast =
+    last.length > 0 &&
+    core.length > last.length &&
+    last.every((word, index) => core[core.length - last.length + index] === word);
+  const given = endsWithLast ? core.slice(0, core.length - last.length) : [];
+  return {
+    middles: first !== undefined && given[0] === first ? given.slice(1) : [],
+    suffix,
+  };
+}
+
+// True when two names that share a name key still belong to different people:
+// both carry a suffix and the suffixes differ, or, middle name by middle name
+// for as many as both carry, the initials differ or both spell the name out
+// differently. A middle initial matches a middle name with that initial; a
+// name without a suffix or middle name conflicts with nothing.
+function nameDetailsConflict(a: NameDetail, b: NameDetail): boolean {
+  if (a.suffix && b.suffix && a.suffix !== b.suffix) {
+    return true;
+  }
+  const shared = Math.min(a.middles.length, b.middles.length);
+  for (let index = 0; index < shared; index += 1) {
+    const x = a.middles[index] ?? "";
+    const y = b.middles[index] ?? "";
+    if (x[0] !== y[0] || (x.length > 1 && y.length > 1 && x !== y)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Every live candidate in the state. Names are compared in TypeScript, not in
 // SQL: stored names carry roster footnote markers ("Oberlander *") that an
 // equality filter on last_name would miss.
@@ -297,13 +393,18 @@ async function loadLiveStateCandidates(client: PoolClient, state: string): Promi
         (name) => name.length > 0
       )
     ),
+    details: [
+      nameDetail(`${row.first_name ?? ""} ${row.last_name ?? ""}`, row.first_name ?? "", row.last_name ?? ""),
+      nameDetail(row.display_name ?? "", row.first_name ?? "", row.last_name ?? ""),
+    ],
     created_by: null,
   }));
 }
 
 // Gives every payload seat its holder. A new_candidate is matched to the one
 // live candidate in the district's state who shares a name with it (first +
-// last name or display name, on either side), or created. A created person
+// last name or display name, on either side) and whose names do not show a
+// different person (nameDetailsConflict), or created. A created person
 // joins the state's list, and every resolved seat adds its names to the
 // person it resolved to, so the same person on a later seat resolves to the
 // same entry whichever of those names that seat uses.
@@ -369,6 +470,10 @@ async function resolveSeatHolders(input: {
       );
     }
     const personNames = [fullName, nameKey(person.display_name)].filter((name) => name.length > 0);
+    const personDetails = [
+      nameDetail(`${person.first_name} ${person.last_name}`, person.first_name, person.last_name),
+      nameDetail(person.display_name, person.first_name, person.last_name),
+    ];
 
     let stateCandidates = candidatesByState.get(state);
     if (!stateCandidates) {
@@ -376,7 +481,11 @@ async function resolveSeatHolders(input: {
       candidatesByState.set(state, stateCandidates);
     }
 
-    const matches = stateCandidates.filter((row) => personNames.some((name) => row.names.has(name)));
+    const matches = stateCandidates.filter(
+      (row) =>
+        personNames.some((name) => row.names.has(name)) &&
+        !row.details.some((detail) => personDetails.some((own) => nameDetailsConflict(detail, own)))
+    );
     if (matches.length > 1) {
       const ids = matches.map((row) => row.id ?? `the new candidate from ${row.created_by}`);
       throw new Error(
@@ -411,13 +520,14 @@ async function resolveSeatHolders(input: {
           throw new Error(`${label} new_candidate ${person.display_name}: insert into public.candidates returned no id`);
         }
       }
-      candidate = { id, names: new Set(), created_by: label };
+      candidate = { id, names: new Set(), details: [], created_by: label };
       stateCandidates.push(candidate);
       candidatesCreated += 1;
     }
     for (const name of personNames) {
       candidate.names.add(name);
     }
+    candidate.details.push(...personDetails);
 
     resolved.push({
       seat,
