@@ -595,6 +595,39 @@ export function combineFeatureGeometries(features: Record<string, unknown>[]): u
     : { type: "MultiPolygon", coordinates: polygons };
 }
 
+// About a kilometre; only has to clear the 25 m edge margin.
+const FRAME_PADDING_DEGREES = 0.01;
+
+/** Everything around `geometry` that lies outside `limit`, as exclusion
+ * geometry: a frame around the area with the limit cut out of it, plus the
+ * limit's own holes. Stored next to the untouched official lines, it trims
+ * the area to the limit without computing a new line, and the eligibility
+ * check gives the trimmed edge the same margin as any other. */
+export function outsideOf(limit: unknown, geometry: unknown): unknown {
+  const limits = polygonsOf(limit) as number[][][][];
+  const outers = limits.map((polygon) => polygon[0] as number[][]);
+  let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
+  for (const polygon of polygonsOf(geometry) as number[][][][]) {
+    const box = ringBox(polygon[0] as number[][]);
+    west = Math.min(west, box[0]);
+    south = Math.min(south, box[1]);
+    east = Math.max(east, box[2]);
+    north = Math.max(north, box[3]);
+  }
+  west = Math.max(-180, west - FRAME_PADDING_DEGREES);
+  south = Math.max(-90, south - FRAME_PADDING_DEGREES);
+  east = Math.min(180, east + FRAME_PADDING_DEGREES);
+  north = Math.min(90, north + FRAME_PADDING_DEGREES);
+  const frame = [[west, south], [east, south], [east, north], [west, north], [west, south]];
+  // A piece of the limit can sit inside another piece's hole (a town's
+  // island), so that hole keeps the piece as land.
+  const holes = limits.flatMap((polygon) => polygon.slice(1))
+    .map((hole) => [hole, ...outers.filter((outer) => polygonHoldsRing([hole], outer))]);
+  return holes.length === 0
+    ? { type: "Polygon", coordinates: [frame, ...outers] }
+    : { type: "MultiPolygon", coordinates: [[frame, ...outers], ...holes] };
+}
+
 export async function fetchLocalBoundarySource(
   payload: LocalBoundaryImport,
   fetchImpl: FetchLike = fetch

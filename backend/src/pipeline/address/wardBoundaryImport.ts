@@ -7,10 +7,11 @@ import {
   type BoundarySourceSpec,
   combineFeatureGeometries,
   fetchSourceFeatures,
+  outsideOf,
   parseBoundarySourceSpec,
   stableJson,
 } from "./localSpecialBoundaryImport.js";
-import { LOCAL_BOUNDARY_MARGIN_METERS } from "./localSpecialDistrictEligibility.js";
+import { LOCAL_BOUNDARY_MARGIN_METERS, pointInVerifiedLocalBoundary } from "./localSpecialDistrictEligibility.js";
 
 type Queryable = Pick<PoolClient, "query">;
 type FetchLike = Parameters<typeof fetchSourceFeatures>[1];
@@ -48,6 +49,11 @@ export type WardBoundaryImport = {
   review_note: string;
   edge_margin_meters: number;
   source: BoundarySourceSpec;
+  /** The one official area every seat is trimmed to, for a body that uses
+   * another body's wards only inside its own limits (Lexington NC's school
+   * board uses the city wards, but only where they lie in the school
+   * district). */
+  trim_to: BoundarySourceSpec | null;
   /** The body's seats go by a letter or a name (District A, Northeast Ward)
    * instead of a number. Needs `office`, since words match titles loosely. */
   named_seats: boolean;
@@ -59,9 +65,19 @@ export type WardBoundaryImport = {
   expected_source_sha256: string | null;
 };
 
-export type WardBoundary = { seat: string; district_key: string; district_name: string; geometry: unknown; sha256: string };
+export type WardBoundary = {
+  seat: string;
+  district_key: string;
+  district_name: string;
+  geometry: unknown;
+  /** The land outside trim_to, or null when the map is used whole. */
+  exclusion_geometry: unknown;
+  /** Rough share of the seat's land left after trimming, for review. */
+  kept_percent: number;
+  sha256: string;
+};
 
-export type WardLayer = { sourceUrl: string; sourceSha256: string; boundaries: WardBoundary[] };
+export type WardLayer = { sourceUrl: string; trimSourceUrl: string | null; sourceSha256: string; boundaries: WardBoundary[] };
 
 type ElectionRow = {
   id: string;
@@ -171,6 +187,13 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
     // Two values for one seat combine like a dissolved layer's pieces.
     ...(source.dissolve === true || seats.some((entry) => entry.source_values.length > 1) ? { dissolve: true } : {}),
   }, "source");
+  const trim = value.trim_to ?? null;
+  if (trim !== null && (!isRecord(trim) || typeof trim.field !== "string" || typeof trim.value !== "string" || trim.dissolve !== undefined)) {
+    throw new Error("trim_to needs kind, url, field and the one value of the area to trim to");
+  }
+  const trimSpec = trim === null
+    ? null
+    : parseBoundarySourceSpec({ kind: trim.kind, url: trim.url, match: { field: trim.field, values: [trim.value] } }, "trim_to");
   const fromDate = value.from_election_date ?? DEFAULT_FROM_ELECTION_DATE;
   if (typeof fromDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
     throw new Error("from_election_date must be YYYY-MM-DD");
@@ -194,6 +217,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
     review_note: value.review_note.trim(),
     edge_margin_meters: margin,
     source: spec,
+    trim_to: trimSpec,
     named_seats: named,
     seats,
     office: office === null ? null : office.trim(),
@@ -214,6 +238,33 @@ export function wardDistrictName(template: string, seat: string): string {
   return template.replace("{seat}", seat);
 }
 
+const KEPT_SAMPLES_PER_SIDE = 60;
+
+/** Share of the seat's land left after trimming, from a grid of points over
+ * the seat. An estimate for the reviewer, never stored. */
+function keptPercent(geometry: unknown, exclusion: unknown): number {
+  const { type, coordinates } = geometry as { type: string; coordinates: unknown };
+  const polygons = (type === "Polygon" ? [coordinates] : coordinates) as number[][][][];
+  const xs = polygons.flatMap((polygon) => (polygon[0] as number[][]).map((point) => point[0] as number));
+  const ys = polygons.flatMap((polygon) => (polygon[0] as number[][]).map((point) => point[1] as number));
+  const [west, east] = xs.reduce(([low, high], x) => [Math.min(low, x), Math.max(high, x)], [Infinity, -Infinity]);
+  const [south, north] = ys.reduce(([low, high], y) => [Math.min(low, y), Math.max(high, y)], [Infinity, -Infinity]);
+  let land = 0;
+  let kept = 0;
+  for (let column = 0; column < KEPT_SAMPLES_PER_SIDE; column += 1) {
+    for (let row = 0; row < KEPT_SAMPLES_PER_SIDE; row += 1) {
+      const point = {
+        lng: west + (east - west) * (column + 0.5) / KEPT_SAMPLES_PER_SIDE,
+        lat: south + (north - south) * (row + 0.5) / KEPT_SAMPLES_PER_SIDE,
+      };
+      if (!pointInVerifiedLocalBoundary(point, geometry, null, 0)) continue;
+      land += 1;
+      if (pointInVerifiedLocalBoundary(point, geometry, exclusion, 0)) kept += 1;
+    }
+  }
+  return land === 0 ? 0 : Math.round(1000 * kept / land) / 10;
+}
+
 /** One reviewed polygon per seat: the layer's features for a seat's value,
  * combined when the layer is a dissolved precinct layer. Every seat must
  * come back; fetchSourceFeatures already refuses a missing or duplicated
@@ -221,23 +272,36 @@ export function wardDistrictName(template: string, seat: string): string {
 export async function fetchWardLayer(payload: WardBoundaryImport, fetchImpl?: FetchLike): Promise<WardLayer> {
   const { url, features } = await fetchSourceFeatures(payload.source, fetchImpl ?? fetch);
   const field = payload.source.match.field;
+  const trim = payload.trim_to === null ? null : await fetchSourceFeatures(payload.trim_to, fetchImpl ?? fetch);
+  const limit = trim === null ? null : combineFeatureGeometries(trim.features);
   const boundaries = payload.seats.map((entry) => {
     const pieces = features.filter((feature) =>
       entry.source_values.includes(String((feature.properties as Record<string, unknown>)[field] ?? "").trim()));
     if (pieces.length === 0) throw new Error(`Official map has no feature for seat ${entry.seat} (${field}=${entry.source_values.join("|")})`);
     const geometry = combineFeatureGeometries(pieces);
+    const exclusion = limit === null ? null : outsideOf(limit, geometry);
+    const kept = exclusion === null ? 100 : keptPercent(geometry, exclusion);
+    if (kept === 0) throw new Error(`Trimming leaves no land in seat ${entry.seat}; check that trim_to is the right area`);
+    // An untrimmed seat hashes as it always has, so reviewed hashes hold.
+    const hashed = { seat: entry.seat, geometry, ...(exclusion === null ? {} : { exclusion }) };
     return {
       seat: entry.seat,
       district_key: wardDistrictKey(payload.body_key, entry.seat),
       district_name: wardDistrictName(payload.seat_name_template, entry.seat),
       geometry,
-      sha256: createHash("sha256").update(stableJson({ seat: entry.seat, geometry })).digest("hex"),
+      exclusion_geometry: exclusion,
+      kept_percent: kept,
+      sha256: createHash("sha256").update(stableJson(hashed)).digest("hex"),
     };
   });
   const sourceSha256 = createHash("sha256")
-    .update(stableJson(boundaries.map((entry) => ({ seat: entry.seat, geometry: entry.geometry }))))
+    .update(stableJson(boundaries.map((entry) => ({
+      seat: entry.seat,
+      geometry: entry.geometry,
+      ...(entry.exclusion_geometry === null ? {} : { exclusion: entry.exclusion_geometry }),
+    }))))
     .digest("hex");
-  return { sourceUrl: url, sourceSha256, boundaries };
+  return { sourceUrl: url, trimSourceUrl: trim?.url ?? null, sourceSha256, boundaries };
 }
 
 /** The seat a ballot title names, or null. "District 1" is not "District 10"
@@ -356,7 +420,9 @@ export async function importWardBoundaries(
   }
   const stateFips = STATE_FIPS_BY_ABBREVIATION[payload.state];
   const result: WardImportResult = { districts_inserted: 0, boundaries_attached: 0, boundaries_skipped: 0, elections_moved: 0 };
-  const reviewNote = `${payload.review_note} Map hash ${layer.sourceSha256}; moved from ${plan.jurisdiction_name}.`;
+  const reviewNote = `${payload.review_note} Map hash ${layer.sourceSha256}; moved from ${plan.jurisdiction_name}.` +
+    // boundary_source_url holds one URL; the note keeps the second.
+    (layer.trimSourceUrl === null ? "" : ` Trimmed to: ${layer.trimSourceUrl}`);
   await db.query("BEGIN");
   try {
     for (const boundary of layer.boundaries) {
@@ -390,9 +456,10 @@ export async function importWardBoundaries(
         `INSERT INTO public.local_special_boundaries
            (district_id, geometry, exclusion_geometry, boundary_source_url, boundary_source_sha256,
             boundary_vintage, eligibility_source_url, review_status, reviewed_at, review_note, edge_margin_meters)
-         VALUES ($1, $2::jsonb, NULL, $3, $4, $5, $6, 'verified', now(), $7, $8)`,
+         VALUES ($1, $2::jsonb, $9::jsonb, $3, $4, $5, $6, 'verified', now(), $7, $8)`,
         [districtId, JSON.stringify(boundary.geometry), layer.sourceUrl, boundary.sha256,
-          payload.boundary_vintage, payload.eligibility_source_url, reviewNote, payload.edge_margin_meters]
+          payload.boundary_vintage, payload.eligibility_source_url, reviewNote, payload.edge_margin_meters,
+          boundary.exclusion_geometry === null ? null : JSON.stringify(boundary.exclusion_geometry)]
       );
       await moveElections(db, payload, plan, boundary.seat, districtId, result);
     }

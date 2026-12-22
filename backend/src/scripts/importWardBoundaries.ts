@@ -17,7 +17,9 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // boundaries and moves the ward seats' elections off the city / school row.
 // A dry run fetches the official map, prints its hash and which election
 // moves to which ward; a write refetches and requires that hash in the
-// payload's expected_source_sha256:
+// payload's expected_source_sha256. A body that uses another body's wards only
+// inside its own limits adds trim_to {kind, url, field, value}, the one
+// official area to trim every ward to:
 //   npm run manual:ward-boundaries:import -- --file payload.json
 //   npm run manual:ward-boundaries:import -- --file payload.json --write --reviewed
 function readFlag(argv: readonly string[], name: string): string {
@@ -59,12 +61,14 @@ async function main(): Promise<void> {
         bodyKey: payload.body_key,
         jurisdiction: plan.jurisdiction_name,
         boundarySourceUrl: layer.sourceUrl,
+        ...(layer.trimSourceUrl === null ? {} : { trimSourceUrl: layer.trimSourceUrl }),
         sourceSha256: layer.sourceSha256,
         seats: layer.boundaries.map((boundary) => ({
           seat: boundary.seat,
           districtKey: boundary.district_key,
           districtName: boundary.district_name,
           pieces: countPieces(boundary.geometry),
+          ...(boundary.exclusion_geometry === null ? {} : { landKeptPercent: boundary.kept_percent }),
           elections: plan.seats.find((entry) => entry.seat === boundary.seat)?.elections.map((election) => election.official_ballot_title) ?? [],
         })),
         unmatchedTitles: plan.unmatched.map((entry) => entry.official_ballot_title),
