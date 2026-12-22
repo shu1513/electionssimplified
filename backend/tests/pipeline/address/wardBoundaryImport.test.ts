@@ -117,18 +117,21 @@ describe("seats that go by a letter or a name", () => {
     expect(seatPattern("A").test("COUNTY BOARD OF COMMISSIONERS DISTRICT A")).toBe(true);
     expect(seatPattern("A").test("District Attorney")).toBe(false);
     expect(seatPattern("A").test("Member of a district board")).toBe(false);
+    expect(seatPattern("B").test("City Council Member, District: B")).toBe(true);
+    expect(seatPattern("North").test("City Council Member, District North-East")).toBe(false);
+    expect(seatPattern("North East").test("City Council Member, District North-East")).toBe(true);
   });
 
   it("reports a title that names a seat the payload does not list", async () => {
     const db = { query: vi.fn(async (sql: string) => ({ rows: sql.includes("FROM public.districts")
       ? [{ id: "city-1", name: "Austin city, Texas" }]
-      : ["District A", "District C", "At-Large"].map((name) => ({
+      : ["District A", "District: C", "District North-East", "At-Large"].map((name) => ({
         id: name, official_ballot_title: `City Council ${name}`, official_ballot_title_key: name, election_date: "2026-11-03",
         race_type: "office", office_canonical_name: "City Council Member",
       })) })) };
     const plan = await planWardElections(db as never, parseWardBoundaryImport(named({ seats: [{ seat: "A", source_value: "A" }] })));
     expect(plan.seats[0]?.elections.map((entry) => entry.id)).toEqual(["District A"]);
-    expect(plan.unmatched.map((entry) => entry.id)).toEqual(["District C"]);
+    expect(plan.unmatched.map((entry) => entry.id)).toEqual(["District: C", "District North-East"]);
   });
 });
 

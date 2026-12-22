@@ -372,6 +372,21 @@ describe("nestExplodedHoles", () => {
     ]) expect(nestExplodedHoles(geometry)).toBe(geometry);
   });
 
+  it("keeps an island inside a hole that was already nested, whichever way it winds", () => {
+    const served = { type: "MultiPolygon", coordinates: [[[...land].reverse(), [...hole].reverse()], [island]] };
+    expect(nestExplodedHoles(served)).toBe(served);
+  });
+
+  it("reads the side from points that are not on a shared edge", () => {
+    const outer = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+    const neighbor = [[0, 2], [-2, 3], [0, 4], [0, 2]];
+    const beside = { type: "MultiPolygon", coordinates: [[outer], [neighbor]] };
+    expect(nestExplodedHoles(beside)).toBe(beside);
+    const touchingHole = [[10, 5], [7, 4], [7, 6], [10, 5]];
+    expect(nestExplodedHoles({ type: "MultiPolygon", coordinates: [[outer], [touchingHole]] }))
+      .toEqual({ type: "Polygon", coordinates: [outer, touchingHole] });
+  });
+
   it("runs on ArcGIS layers only", async () => {
     const geometry = { type: "MultiPolygon", coordinates: [[land], [hole]] };
     const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({

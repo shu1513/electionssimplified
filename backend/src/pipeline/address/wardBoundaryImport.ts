@@ -245,12 +245,20 @@ export async function fetchWardLayer(payload: WardBoundaryImport, fetchImpl?: Fe
  * lookbehind keeps a school district's own number ("Independent School
  * District No. 11 Board Member") from reading as a seat, as subDistrictSeat
  * does. A seat with a word for a name also reads in front of the designator
- * ("Northeast Ward"); a single letter does not ("a district"). */
+ * ("Northeast Ward"); a single letter does not ("a district"). In a name a
+ * space and a hyphen are the same, so "North-East" is never "North". */
 export function seatPattern(seat: string): RegExp {
+  if (/^[a-z]/i.test(seat)) {
+    const name = seat.replace(/[ -]/g, "[ -]+");
+    const after = String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)[\s:#-]+${name}(?![\w-])`;
+    const before = String.raw`(?<![\w-])${name}\s+(?:ward|district)\b`;
+    return new RegExp(seat.length > 1 ? `${after}|${before}` : after, "i");
+  }
   const escaped = seat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const after = String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`;
-  const before = String.raw`\b${escaped}\s+(?:ward|district)\b`;
-  return new RegExp(/^[a-z]{2}/i.test(seat) ? `${after}|${before}` : after, "i");
+  return new RegExp(
+    String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`,
+    "i"
+  );
 }
 
 // Any geographic designator at all, used to flag titles the payload's seats
@@ -258,7 +266,7 @@ export function seatPattern(seat: string): RegExp {
 const ANY_SEAT_RE = /(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct)\s*(?:no\.?\s*)?#?\s*(?:\d+[a-z]?|[ivxl]+)\b/i;
 
 // The same flag for a body whose seats go by letters or ward names.
-const ANY_NAMED_SEAT_RE = /\b(?:district|ward)\s+[a-z]\b|\b[a-z]+\s+ward\b|\bward\s+[a-z]+\b/i;
+const ANY_NAMED_SEAT_RE = /\b(?:district|ward)[\s:#-]+(?:[a-z]|(?:north|south|east|west|central)[a-z]*)\b|\b[a-z]+\s+ward\b|\bward[\s:#-]+[a-z]+\b/i;
 
 export function matchSeat(title: string, seats: readonly WardSeat[]): WardSeat | null {
   if (AT_LARGE_RE.test(title)) return null;

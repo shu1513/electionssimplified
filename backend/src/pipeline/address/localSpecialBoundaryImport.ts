@@ -430,6 +430,34 @@ function signedArea(ring: number[][]): number {
   return twice / 2;
 }
 
+// About a tenth of a millimetre: a point this close to a line is on it.
+const ON_LINE_DEGREES = 1e-9;
+
+function onRing(ring: number[][], [px = 0, py = 0]: number[]): boolean {
+  return ring.slice(1).some(([bx = 0, by = 0], index) => {
+    const [ax = 0, ay = 0] = ring[index] as number[];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const length = dx * dx + dy * dy;
+    const along = length === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / length));
+    return Math.hypot(ax + along * dx - px, ay + along * dy - py) <= ON_LINE_DEGREES;
+  });
+}
+
+/** Whether a ring lies on the polygon's land, holes excluded. The rings may
+ * share points or whole edges, which say nothing about the side, so corners
+ * and edge midpoints that sit on the outer line are skipped. */
+function polygonHoldsRing(polygon: number[][][], ring: number[][]): boolean {
+  const [outer, ...holes] = polygon as [number[][], ...number[][][]];
+  const samples = ring.slice(1).flatMap((point, index) => {
+    const [ax = 0, ay = 0] = ring[index] as number[];
+    const [bx = 0, by = 0] = point;
+    return [point, [(ax + bx) / 2, (ay + by) / 2]];
+  }).filter((point) => !onRing(outer, point));
+  const held = samples.filter((point) => ringContainsPoint(outer, point) && !holes.some((hole) => ringContainsPoint(hole, point)));
+  return held.length * 2 > samples.length;
+}
+
 /** Some ArcGIS servers answer a many-ring feature with every ring as a piece
  * of its own, so a hole arrives as filled land (Elizabeth City NC's wards,
  * 2026-12-22). The ring keeps its direction: a one-ring piece that lies
@@ -449,8 +477,7 @@ export function nestExplodedHoles(geometry: unknown): unknown {
     const ring = piece.polygon[0] as number[][];
     const owner = pieces
       .filter((other) => !holes.has(other) && Math.abs(other.area) > Math.abs(piece.area) &&
-        // A hole may touch its owner's edge, so most points decide.
-        ring.filter((point) => ringContainsPoint(other.polygon[0] as number[][], point)).length * 2 > ring.length)
+        polygonHoldsRing(other.polygon, ring))
       .sort((a, b) => Math.abs(a.area) - Math.abs(b.area))[0];
     if (!owner || Math.sign(owner.area) === Math.sign(piece.area)) continue;
     owner.polygon.push(ring);
