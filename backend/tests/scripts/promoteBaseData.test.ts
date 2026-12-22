@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applyTermPlan,
+  assertTermParentsOnTarget,
   BASE_TABLES,
   baseInsertSql,
   CONSOLE_SKIPPED_ROWS_LIMIT,
@@ -8,13 +10,18 @@ import {
   findPresentIds,
   idProjectionSql,
   insertPlannedRows,
+  OFFICIALS_ONLY_CANDIDATES_SQL,
   planTableInserts,
+  planTerms,
+  RETIRED_TERM_HOLDERS_SQL,
   rowProjectionSql,
   targetIdProjectionSql,
+  TERM_PROJECTION_SQL,
   toBaseIdRow,
   type BaseIdRow,
   type BasePromotionReport,
   type BaseTableSpec,
+  type TermRow,
 } from "../../src/scripts/promoteBaseData.js";
 
 describe("BASE_TABLES", () => {
@@ -327,6 +334,7 @@ describe("consoleReportView", () => {
         skippedRows: Array.from({ length: skipCount }, (_, i) => skippedRow(i)),
       },
     },
+    officials: { included: false, heldBackCandidates: 0 },
   });
 
   it("truncates long skip lists and says exactly how many rows it withheld", () => {
@@ -517,5 +525,167 @@ describe("findPresentIds", () => {
     await expect(findPresentIds(client, "users; DROP TABLE users", ["x"])).rejects.toThrow(
       /unknown table/
     );
+  });
+});
+
+function term(id: string, overrides: Partial<TermRow> = {}): TermRow {
+  return {
+    id,
+    candidate_id: `c-${id}`,
+    office_id: "o1",
+    district_id: "d1",
+    seat_label: "",
+    term_start_utc: "2027-01-03 17:00:00.000000",
+    term_end_utc: "2029-01-03 17:00:00.000000",
+    is_vacancy: false,
+    source_url: "https://example.gov/roster",
+    verified_at_utc: "2026-12-22 00:00:00.000000",
+    ...overrides,
+  };
+}
+
+describe("officials-only candidates", () => {
+  it("are those with a term and no race (as candidate or running mate) and no record", () => {
+    expect(OFFICIALS_ONLY_CANDIDATES_SQL).toMatch(/WHERE EXISTS \(SELECT 1 FROM public\.officeholder_terms/);
+    expect(OFFICIALS_ONLY_CANDIDATES_SQL).toMatch(
+      /NOT EXISTS \(\s*SELECT 1 FROM public\.candidate_elections[^)]*running_mate_candidate_id = c\.id/
+    );
+    // The research promoter refuses when a record's candidate is missing on
+    // the target, so a candidate with a record must never be held back.
+    expect(OFFICIALS_ONLY_CANDIDATES_SQL).toMatch(/NOT EXISTS \(SELECT 1 FROM public\.candidate_records/);
+  });
+});
+
+describe("planTerms", () => {
+  it("renders every timestamp in UTC, so session settings cannot cause a false update", () => {
+    for (const column of ["term_start", "term_end", "verified_at"]) {
+      expect(TERM_PROJECTION_SQL).toContain(`to_char(${column} AT TIME ZONE 'UTC'`);
+    }
+  });
+
+  it("sorts terms into inserts, updates, deletions and unchanged", () => {
+    const plan = planTerms(
+      [term("new"), term("closed", { term_end_utc: "2027-06-01 00:00:00.000000" }), term("same")],
+      [term("closed"), term("same"), term("removed")]
+    );
+    expect(plan.inserts.map((row) => row.id)).toEqual(["new"]);
+    expect(plan.updates.map((row) => row.id)).toEqual(["closed"]);
+    expect(plan.targetOnlyRows.map((row) => row.id)).toEqual(["removed"]);
+    expect(plan.unchangedCount).toBe(1);
+  });
+
+  it("treats a change in any carried column as an update", () => {
+    const changes: Partial<TermRow>[] = [
+      { candidate_id: null, is_vacancy: true },
+      { candidate_id: "c-other" },
+      { office_id: "o2" },
+      { district_id: "d2" },
+      { seat_label: "Seat 2" },
+      { term_start_utc: "2027-01-04 17:00:00.000000" },
+      { source_url: "https://example.gov/other" },
+      { verified_at_utc: "2027-01-05 00:00:00.000000" },
+    ];
+    for (const change of changes) {
+      expect(planTerms([term("a", change)], [term("a")]).updates, JSON.stringify(change)).toHaveLength(1);
+    }
+  });
+
+  it("refuses an empty source rather than deleting every term on the target", () => {
+    expect(() => planTerms([], [term("a")])).toThrow(/would delete all 1/);
+    expect(planTerms([], []).targetOnlyCount).toBe(0);
+  });
+});
+
+describe("assertTermParentsOnTarget", () => {
+  const run = (present: Record<string, string[]>, usableCandidateIds: string[], terms: TermRow[]) =>
+    assertTermParentsOnTarget({
+      source: {
+        query: async (_text, values) => ({
+          rows: (values![0] as string[]).map((id) => ({ id, label: `label of ${id}` })),
+        }),
+      },
+      target: {
+        query: async (text, values) => {
+          const table = /FROM public\.(\w+)/.exec(text)![1]!;
+          return { rows: (values![0] as string[]).filter((id) => present[table]?.includes(id)).map((id) => ({ id })) };
+        },
+      },
+      terms,
+      usableCandidateIds: new Set(usableCandidateIds),
+    });
+
+  it("passes when every parent is usable; a vacancy needs no candidate", async () => {
+    await expect(
+      run({ offices: ["o1"], districts: ["d1"] }, ["c-a"], [
+        term("a"),
+        term("v", { candidate_id: null, is_vacancy: true }),
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  it("stops and names every missing office, district and candidate with its term count", async () => {
+    const attempt = run({ offices: [], districts: [] }, ["c-a"], [term("a"), term("b")]);
+    await expect(attempt).rejects.toThrow(/offices o1 label of o1: 2 term\(s\)/);
+    await expect(attempt).rejects.toThrow(/districts d1 label of d1: 2 term\(s\)/);
+    await expect(attempt).rejects.toThrow(/candidates c-b label of c-b: 1 term\(s\)/);
+    await expect(attempt).rejects.not.toThrow(/candidates c-a/);
+  });
+});
+
+describe("retired term holders", () => {
+  it("covers both deleted and merged-away candidates", () => {
+    expect(RETIRED_TERM_HOLDERS_SQL).toMatch(/deleted_at IS NOT NULL OR c\.merged_into_candidate_id IS NOT NULL/);
+  });
+});
+
+describe("applyTermPlan", () => {
+  function fakePair(deletedPerBatch: (ids: string[]) => number) {
+    const statements: { kind: "delete" | "insert"; ids: string[] }[] = [];
+    return {
+      statements,
+      source: {
+        query: async (_text: string, values?: readonly unknown[]) => ({
+          rows: (values![0] as string[]).map((id) => ({ row: { id } })),
+        }),
+      },
+      target: {
+        query: async (text: string, values?: readonly unknown[]) => {
+          if (text.startsWith("DELETE FROM public.officeholder_terms")) {
+            const ids = values![0] as string[];
+            statements.push({ kind: "delete", ids });
+            return { rows: [], rowCount: deletedPerBatch(ids) };
+          }
+          const ids = (JSON.parse(values![0] as string) as { id: string }[]).map((row) => row.id);
+          statements.push({ kind: "insert", ids });
+          return { rows: [], rowCount: ids.length };
+        },
+      },
+    };
+  }
+
+  const plan = () =>
+    planTerms(
+      [term("new"), term("closed", { term_end_utc: "2027-06-01 00:00:00.000000" }), term("same")],
+      [term("closed"), term("same"), term("removed")]
+    );
+
+  it("removes deleted and updated terms before writing any, and leaves unchanged ones alone", async () => {
+    const { source, target, statements } = fakePair((ids) => ids.length);
+    await applyTermPlan({ source, target, plan: plan() });
+    expect(statements).toEqual([
+      { kind: "delete", ids: ["removed", "closed"] },
+      { kind: "insert", ids: ["closed", "new"] },
+    ]);
+  });
+
+  it("refuses to commit when the target changed after planning", async () => {
+    const { source, target } = fakePair((ids) => ids.length - 1);
+    await expect(applyTermPlan({ source, target, plan: plan() })).rejects.toThrow(/Refusing to commit/);
+  });
+
+  it("issues no statement when nothing changed", async () => {
+    const { source, target, statements } = fakePair((ids) => ids.length);
+    await applyTermPlan({ source, target, plan: planTerms([term("a")], [term("a")]) });
+    expect(statements).toEqual([]);
   });
 });

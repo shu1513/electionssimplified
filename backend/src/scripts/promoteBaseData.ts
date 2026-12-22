@@ -12,9 +12,11 @@ import {
   describeEndpoint,
   diffMigrationSets,
   listMigrationFilenames,
+  planRows,
   readFlagValue,
   readMigrationSet,
   type PromotionClient,
+  type RowPlan,
 } from "./promoteResearchData.js";
 import { assertKnownCliFlags } from "./manualCliFlags.js";
 
@@ -38,6 +40,10 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 //     missing district must not abort promoting thousands of unrelated rows).
 //     Skips cascade naturally: a skipped election disqualifies its
 //     candidate_elections and ballot_measures in the same pass.
+//
+// Current officials (officeholder_terms) are the one exception to all three
+// rules, and only travel with --include-officials; see the "Current
+// officials" section below.
 
 // ---------------------------------------------------------------------------
 // Table catalog
@@ -332,7 +338,10 @@ export function baseInsertSql(table: string): string {
 // a catalog constant today; the guards keep the exported surface safe by
 // construction rather than by convention. The pure SQL-string builders above
 // stay unguarded — building a string executes nothing.
-const PROMOTED_TABLE_NAMES: ReadonlySet<string> = new Set(BASE_TABLES.map((spec) => spec.table));
+const PROMOTED_TABLE_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_TABLES.map((spec) => spec.table),
+  "officeholder_terms",
+]);
 const EXTERNAL_PARENT_TABLE_NAMES: ReadonlySet<string> = new Set(
   BASE_TABLES.flatMap((spec) =>
     spec.fks.filter((fk) => fk.kind === "external").map((fk) => fk.parentTable)
@@ -405,6 +414,176 @@ export async function findPresentIds(
 }
 
 // ---------------------------------------------------------------------------
+// Current officials
+//
+// officeholder_terms has one writer, the local manual roster stage, so the
+// target table is a mirror of the local one: with --include-officials, terms
+// are inserted, updated AND deleted by id. A term whose office, district or
+// candidate the target lacks stops the run instead of being skipped, because
+// a skipped term is an official silently missing from the page.
+//
+// Without the flag no term is read or written, and candidate profiles that
+// exist only because of a term are held back, so other base data can be
+// released while officials are not.
+// ---------------------------------------------------------------------------
+
+/** Candidates that hold a term and have no race and no record: nothing but officials data needs them. */
+export const OFFICIALS_ONLY_CANDIDATES_SQL = `
+  SELECT c.id::text AS id
+  FROM public.candidates AS c
+  WHERE EXISTS (SELECT 1 FROM public.officeholder_terms AS t WHERE t.candidate_id = c.id)
+    AND NOT EXISTS (
+      SELECT 1 FROM public.candidate_elections AS ce
+      WHERE ce.candidate_id = c.id OR ce.running_mate_candidate_id = c.id
+    )
+    AND NOT EXISTS (SELECT 1 FROM public.candidate_records AS r WHERE r.candidate_id = c.id)
+`;
+
+/** Term holders deleted or merged away locally. The app hides such a term, so it must not be released. */
+export const RETIRED_TERM_HOLDERS_SQL = `
+  SELECT c.id::text AS id
+  FROM public.candidates AS c
+  WHERE (c.deleted_at IS NOT NULL OR c.merged_into_candidate_id IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM public.officeholder_terms AS t WHERE t.candidate_id = c.id)
+`;
+
+export type TermRow = {
+  id: string;
+  candidate_id: string | null;
+  office_id: string;
+  district_id: string;
+  seat_label: string;
+  term_start_utc: string;
+  term_end_utc: string;
+  is_vacancy: boolean;
+  source_url: string;
+  verified_at_utc: string;
+};
+
+// Timestamps are rendered in UTC with a fixed format so differing session
+// settings cannot produce a false diff. created_at and updated_at are left
+// out: a difference in them alone is not a change.
+export const TERM_PROJECTION_SQL = `
+  SELECT
+    id::text AS id,
+    candidate_id::text AS candidate_id,
+    office_id::text AS office_id,
+    district_id::text AS district_id,
+    seat_label,
+    to_char(term_start AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS term_start_utc,
+    to_char(term_end AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS term_end_utc,
+    is_vacancy,
+    source_url,
+    to_char(verified_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS verified_at_utc
+  FROM public.officeholder_terms
+`;
+
+export function planTerms(sourceRows: readonly TermRow[], targetRows: readonly TermRow[]): RowPlan<TermRow> {
+  if (sourceRows.length === 0 && targetRows.length > 0) {
+    throw new Error(
+      `Refusing to promote officials: the source has no officeholder_terms, so this would delete all ` +
+        `${targetRows.length} on the target. Check DATABASE_URL.`
+    );
+  }
+  return planRows({
+    sourceRows,
+    targetRows,
+    keyOf: (row) => row.id,
+    // Both sides come from TERM_PROJECTION_SQL, so the column order matches.
+    isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  });
+}
+
+const TERM_PARENTS = [
+  { column: "office_id", table: "offices", labelSql: "scope || ' / ' || canonical_name" },
+  { column: "district_id", table: "districts", labelSql: "name || ', ' || state || ' (' || district_type || ')'" },
+  {
+    column: "candidate_id",
+    table: "candidates",
+    labelSql: "COALESCE(NULLIF(btrim(display_name), ''), first_name || ' ' || last_name) || ', ' || state",
+  },
+] as const;
+
+/** Throws, naming every parent, unless each term's office, district and candidate can be referenced on the target. */
+export async function assertTermParentsOnTarget(input: {
+  source: PromotionClient;
+  target: PromotionClient;
+  terms: readonly TermRow[];
+  /** Live candidates on the target, plus those this run inserts, minus any retired locally. */
+  usableCandidateIds: ReadonlySet<string>;
+}): Promise<void> {
+  const problems: string[] = [];
+  for (const { column, table, labelSql } of TERM_PARENTS) {
+    const termCounts = new Map<string, number>();
+    for (const term of input.terms) {
+      const parentId = term[column];
+      if (parentId !== null) {
+        termCounts.set(parentId, (termCounts.get(parentId) ?? 0) + 1);
+      }
+    }
+    const referenced = [...termCounts.keys()];
+    const usable =
+      table === "candidates" ? input.usableCandidateIds : await findPresentIds(input.target, table, referenced);
+    const missing = referenced.filter((id) => !usable.has(id));
+    if (missing.length === 0) {
+      continue;
+    }
+    const labels = await input.source.query(
+      `SELECT id::text AS id, ${labelSql} AS label FROM public.${table} WHERE id = ANY($1::uuid[]) ORDER BY 2, 1`,
+      [missing]
+    );
+    for (const row of labels.rows as { id: string; label: string }[]) {
+      problems.push(`  ${table} ${row.id} ${row.label}: ${termCounts.get(row.id)} term(s)`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      "Refusing to promote officials: officeholder_terms reference rows that are missing on the target " +
+        `(or, for candidates, deleted or merged on either side):\n${problems.join("\n")}\n` +
+        "Repair them and re-run, or leave out --include-officials."
+    );
+  }
+}
+
+/**
+ * An updated term is deleted and inserted again under the same id. The
+ * no-overlap constraint is checked row by row, so moving the boundary between
+ * two back-to-back terms with UPDATEs would fail or pass depending on row
+ * order. Nothing references officeholder_terms, and the caller's transaction
+ * hides the gap.
+ */
+export async function applyTermPlan(input: {
+  source: PromotionClient;
+  target: PromotionClient;
+  plan: RowPlan<TermRow>;
+}): Promise<void> {
+  const { inserts, updates, targetOnlyRows } = input.plan;
+  const deleteIds = [...targetOnlyRows, ...updates].map((row) => row.id);
+  const insertIds = [...updates, ...inserts].map((row) => row.id);
+  let deleted = 0;
+  for (const batch of chunk(deleteIds)) {
+    const result = await input.target.query(
+      "DELETE FROM public.officeholder_terms WHERE id = ANY($1::uuid[])",
+      [batch]
+    );
+    deleted += result.rowCount ?? 0;
+  }
+  const written = await insertPlannedRows({
+    source: input.source,
+    target: input.target,
+    table: "officeholder_terms",
+    insertIds,
+  });
+  if (deleted !== deleteIds.length || written !== insertIds.length) {
+    throw new Error(
+      `Refusing to commit: planned to remove ${deleteIds.length} and write ${insertIds.length} ` +
+        `officeholder_terms row(s) but the target removed ${deleted} and accepted ${written}. ` +
+        "The target changed since the plan was computed; re-run."
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -415,6 +594,9 @@ function usage(): string {
     "Usage:",
     "  npm run research:promote:base                  # dry run, writes nothing",
     "  npm run research:promote:base:apply -- --confirm-target <host>:<port>/<database>",
+    "",
+    "  --include-officials  also mirror current officials (officeholder_terms), including",
+    "                       deletions, and the candidate profiles only they need",
     "",
     "Endpoints:",
     "  source  DATABASE_URL                     (must be local; read-only)",
@@ -447,6 +629,13 @@ export type BasePromotionReport = {
       written?: number;
     }
   >;
+  officials:
+    | {
+        included: false;
+        /** Candidate profiles not inserted because only officials data needs them. */
+        heldBackCandidates: number;
+      }
+    | { included: true; inserts: number; updates: number; deletions: number; unchanged: number };
 };
 
 export const CONSOLE_SKIPPED_ROWS_LIMIT = 10;
@@ -482,11 +671,13 @@ async function main(): Promise<void> {
   assertKnownCliFlags(SCRIPT_LABEL, argv, [
     { name: "--apply", value: "none" },
     { name: "--confirm-target", value: "space" },
+    { name: "--include-officials", value: "none" },
     { name: "--report-file", value: "space" },
   ]);
 
   loadProjectEnv();
   const apply = argv.includes("--apply");
+  const includeOfficials = argv.includes("--include-officials");
   const endpoints = assertPromotionEndpoints({
     sourceUrl: process.env.DATABASE_URL ?? "",
     targetUrl: process.env.PROMOTION_TARGET_DATABASE_URL ?? "",
@@ -516,10 +707,18 @@ async function main(): Promise<void> {
     connectionTimeoutMillis: 30_000,
     statement_timeout: 300_000,
   });
-  const source: PromotionClient = { query: (text, values) => sourcePool.query(text, values as unknown[]) };
   const target: PromotionClient = { query: (text, values) => targetPool.query(text, values as unknown[]) };
 
+  let sourceClient: PoolClient | null = null;
   try {
+    // One read-only snapshot for the whole run. Rows are planned first and
+    // fetched later; without it, a roster write landing in between could
+    // release a shortened term without its successor.
+    const snapshot = await sourcePool.connect();
+    sourceClient = snapshot;
+    await snapshot.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const source: PromotionClient = { query: (text, values) => snapshot.query(text, values as unknown[]) };
+
     const migrationDiff = diffMigrationSets({
       source: await readMigrationSet(source),
       target: await readMigrationSet(target),
@@ -536,6 +735,15 @@ async function main(): Promise<void> {
       );
     }
 
+    const officialsOnlyCandidateIds = new Set<string>();
+    if (!includeOfficials) {
+      const result = await source.query(OFFICIALS_ONLY_CANDIDATES_SQL);
+      for (const row of result.rows as { id: string }[]) {
+        officialsOnlyCandidateIds.add(row.id);
+      }
+    }
+    let heldBackCandidates = 0;
+
     // Plan in FK order. Each table's planned-insert set feeds the closure
     // check of every later table (and, for candidates, its own).
     const plans = new Map<string, TablePlan>();
@@ -550,7 +758,7 @@ async function main(): Promise<void> {
         source.query(idProjectionSql(spec)),
         target.query(targetIdProjectionSql(spec)),
       ]);
-      const sourceRows = (sourceRaw.rows as Record<string, unknown>[]).map((raw) => toBaseIdRow(spec, raw));
+      let sourceRows = (sourceRaw.rows as Record<string, unknown>[]).map((raw) => toBaseIdRow(spec, raw));
       // targetIds answers "is this id occupied" (insert-only never touches an
       // occupied id, retired or not); usableTargetIds answers "may a child
       // attach to it". A soft-deleted or merged-away candidate is in the
@@ -567,6 +775,12 @@ async function main(): Promise<void> {
         unusableTargetIds.size === 0
           ? targetIds
           : new Set([...targetIds].filter((id) => !unusableTargetIds.has(id)));
+
+      if (spec.table === "candidates") {
+        const kept = sourceRows.filter((row) => targetIds.has(row.id) || !officialsOnlyCandidateIds.has(row.id));
+        heldBackCandidates = sourceRows.length - kept.length;
+        sourceRows = kept;
+      }
 
       // External parents (districts, offices): prove presence of exactly the
       // referenced ids on the target, not the whole table.
@@ -617,6 +831,30 @@ async function main(): Promise<void> {
       unusableTargetIdSets.set(spec.table, unusableTargetIds);
     }
 
+    let termPlan: RowPlan<TermRow> | null = null;
+    if (includeOfficials) {
+      const [sourceTerms, targetTerms] = await Promise.all([
+        source.query(TERM_PROJECTION_SQL),
+        target.query(TERM_PROJECTION_SQL),
+      ]);
+      const terms = sourceTerms.rows as TermRow[];
+      termPlan = planTerms(terms, targetTerms.rows as TermRow[]);
+      const usableCandidateIds = new Set([
+        ...usableTargetIdSets.get("candidates")!,
+        ...plannedParentIds.get("candidates")!,
+      ]);
+      const retiredHolders = await source.query(RETIRED_TERM_HOLDERS_SQL);
+      for (const row of retiredHolders.rows as { id: string }[]) {
+        usableCandidateIds.delete(row.id);
+      }
+      await assertTermParentsOnTarget({
+        source,
+        target,
+        terms,
+        usableCandidateIds,
+      });
+    }
+
     const report: BasePromotionReport = {
       mode: apply ? "apply" : "dry_run",
       source: describeEndpoint(endpoints.source),
@@ -636,6 +874,15 @@ async function main(): Promise<void> {
           ];
         })
       ),
+      officials: termPlan
+        ? {
+            included: true,
+            inserts: termPlan.inserts.length,
+            updates: termPlan.updates.length,
+            deletions: termPlan.targetOnlyCount,
+            unchanged: termPlan.unchangedCount,
+          }
+        : { included: false, heldBackCandidates },
     };
 
     for (const spec of BASE_TABLES) {
@@ -679,6 +926,9 @@ async function main(): Promise<void> {
           }
           report.tables[spec.table]!.written = written;
         }
+        if (termPlan) {
+          await applyTermPlan({ source, target: wrapped, plan: termPlan });
+        }
         await client.query("COMMIT");
       } catch (error) {
         // Best-effort rollback, same shape as promoteResearchData: a failed
@@ -706,10 +956,12 @@ async function main(): Promise<void> {
     if (!apply) {
       console.log(
         "\nDry run only — nothing was written. Re-run with:\n" +
-          `  npm run research:promote:base:apply -- --confirm-target ${confirmationTokenFor(endpoints.target)}`
+          `  npm run research:promote:base:apply -- ${includeOfficials ? "--include-officials " : ""}` +
+          `--confirm-target ${confirmationTokenFor(endpoints.target)}`
       );
     }
   } finally {
+    sourceClient?.release(true);
     await Promise.allSettled([sourcePool.end(), targetPool.end()]);
   }
 }
