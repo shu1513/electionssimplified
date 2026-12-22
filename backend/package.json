@@ -15,6 +15,7 @@
     "manual:local-boundary:import": "tsx src/scripts/importReviewedLocalBoundary.ts",
     "manual:dc-anc-smd:import": "tsx src/scripts/importDcAncSmdBoundaries.ts",
     "manual:ward-boundaries:import": "tsx src/scripts/importWardBoundaries.ts",
+    "manual:boundary-holes:repair": "tsx src/scripts/repairBoundaryHoles.ts",
     "districts:load:all": "tsx src/scripts/loadAllDistricts.ts",
     "districts:recompute-representation": "tsx src/scripts/recomputeRepresentationPowerScores.ts",
     "competitiveness:import": "tsx src/scripts/importHistoricalContestMargins.ts",

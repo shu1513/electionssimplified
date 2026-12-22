@@ -368,7 +368,7 @@ export function dropDegenerateHoles(geometry: unknown): unknown {
 
 class ArcGisQueryError extends Error {}
 
-function ringArea(ring: number[][]): number {
+export function ringArea(ring: number[][]): number {
   let twice = 0;
   for (let index = 1; index < ring.length; index += 1) {
     const [ax = 0, ay = 0] = ring[index - 1] as number[];
@@ -433,9 +433,24 @@ function signedArea(ring: number[][]): number {
 // About a tenth of a millimetre: a point this close to a line is on it.
 const ON_LINE_DEGREES = 1e-9;
 
-function onRing(ring: number[][], [px = 0, py = 0]: number[]): boolean {
-  return ring.slice(1).some(([bx = 0, by = 0], index) => {
-    const [ax = 0, ay = 0] = ring[index] as number[];
+type Segment = readonly [number, number, number, number];
+
+/** The outer line's segments that come near the box: the only ones a point
+ * inside it can sit on. */
+function segmentsNear(ring: number[][], [west, south, east, north]: [number, number, number, number]): Segment[] {
+  const near: Segment[] = [];
+  for (let index = 1; index < ring.length; index += 1) {
+    const [ax = 0, ay = 0] = ring[index - 1] as number[];
+    const [bx = 0, by = 0] = ring[index] as number[];
+    if (Math.max(ax, bx) < west - ON_LINE_DEGREES || Math.min(ax, bx) > east + ON_LINE_DEGREES ||
+      Math.max(ay, by) < south - ON_LINE_DEGREES || Math.min(ay, by) > north + ON_LINE_DEGREES) continue;
+    near.push([ax, ay, bx, by]);
+  }
+  return near;
+}
+
+function onSegments(segments: readonly Segment[], [px = 0, py = 0]: number[]): boolean {
+  return segments.some(([ax, ay, bx, by]) => {
     const dx = bx - ax;
     const dy = by - ay;
     const length = dx * dx + dy * dy;
@@ -463,11 +478,12 @@ function polygonHoldsRing(polygon: number[][][], ring: number[][]): boolean {
   const [west, south, east, north] = ringBox(outer);
   const [ringWest, ringSouth, ringEast, ringNorth] = ringBox(ring);
   if (ringEast < west || ringWest > east || ringNorth < south || ringSouth > north) return false;
+  const near = segmentsNear(outer, [ringWest, ringSouth, ringEast, ringNorth]);
   const samples = ring.slice(1).flatMap((point, index) => {
     const [ax = 0, ay = 0] = ring[index] as number[];
     const [bx = 0, by = 0] = point;
     return [point, [(ax + bx) / 2, (ay + by) / 2]];
-  }).filter((point) => !onRing(outer, point));
+  }).filter((point) => !onSegments(near, point));
   const held = samples.filter((point) => ringContainsPoint(outer, point) && !holes.some((hole) => ringContainsPoint(hole, point)));
   return held.length * 2 > samples.length;
 }
