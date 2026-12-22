@@ -439,6 +439,14 @@ export const OFFICIALS_ONLY_CANDIDATES_SQL = `
     AND NOT EXISTS (SELECT 1 FROM public.candidate_records AS r WHERE r.candidate_id = c.id)
 `;
 
+/** Term holders deleted or merged away locally. The app hides such a term, so it must not be released. */
+export const RETIRED_TERM_HOLDERS_SQL = `
+  SELECT c.id::text AS id
+  FROM public.candidates AS c
+  WHERE (c.deleted_at IS NOT NULL OR c.merged_into_candidate_id IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM public.officeholder_terms AS t WHERE t.candidate_id = c.id)
+`;
+
 export type TermRow = {
   id: string;
   candidate_id: string | null;
@@ -501,7 +509,7 @@ export async function assertTermParentsOnTarget(input: {
   source: PromotionClient;
   target: PromotionClient;
   terms: readonly TermRow[];
-  /** Live candidates on the target, plus those this run inserts. */
+  /** Live candidates on the target, plus those this run inserts, minus any retired locally. */
   usableCandidateIds: ReadonlySet<string>;
 }): Promise<void> {
   const problems: string[] = [];
@@ -531,8 +539,8 @@ export async function assertTermParentsOnTarget(input: {
   if (problems.length > 0) {
     throw new Error(
       "Refusing to promote officials: officeholder_terms reference rows that are missing on the target " +
-        `(or, for candidates, deleted or merged there):\n${problems.join("\n")}\n` +
-        "Add or repair them on the target and re-run, or leave out --include-officials."
+        `(or, for candidates, deleted or merged on either side):\n${problems.join("\n")}\n` +
+        "Repair them and re-run, or leave out --include-officials."
     );
   }
 }
@@ -699,10 +707,18 @@ async function main(): Promise<void> {
     connectionTimeoutMillis: 30_000,
     statement_timeout: 300_000,
   });
-  const source: PromotionClient = { query: (text, values) => sourcePool.query(text, values as unknown[]) };
   const target: PromotionClient = { query: (text, values) => targetPool.query(text, values as unknown[]) };
 
+  let sourceClient: PoolClient | null = null;
   try {
+    // One read-only snapshot for the whole run. Rows are planned first and
+    // fetched later; without it, a roster write landing in between could
+    // release a shortened term without its successor.
+    const snapshot = await sourcePool.connect();
+    sourceClient = snapshot;
+    await snapshot.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const source: PromotionClient = { query: (text, values) => snapshot.query(text, values as unknown[]) };
+
     const migrationDiff = diffMigrationSets({
       source: await readMigrationSet(source),
       target: await readMigrationSet(target),
@@ -823,14 +839,19 @@ async function main(): Promise<void> {
       ]);
       const terms = sourceTerms.rows as TermRow[];
       termPlan = planTerms(terms, targetTerms.rows as TermRow[]);
+      const usableCandidateIds = new Set([
+        ...usableTargetIdSets.get("candidates")!,
+        ...plannedParentIds.get("candidates")!,
+      ]);
+      const retiredHolders = await source.query(RETIRED_TERM_HOLDERS_SQL);
+      for (const row of retiredHolders.rows as { id: string }[]) {
+        usableCandidateIds.delete(row.id);
+      }
       await assertTermParentsOnTarget({
         source,
         target,
         terms,
-        usableCandidateIds: new Set([
-          ...usableTargetIdSets.get("candidates")!,
-          ...plannedParentIds.get("candidates")!,
-        ]),
+        usableCandidateIds,
       });
     }
 
@@ -940,6 +961,7 @@ async function main(): Promise<void> {
       );
     }
   } finally {
+    sourceClient?.release(true);
     await Promise.allSettled([sourcePool.end(), targetPool.end()]);
   }
 }

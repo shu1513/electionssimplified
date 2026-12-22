@@ -13,6 +13,7 @@ import {
   OFFICIALS_ONLY_CANDIDATES_SQL,
   planTableInserts,
   planTerms,
+  RETIRED_TERM_HOLDERS_SQL,
   rowProjectionSql,
   targetIdProjectionSql,
   TERM_PROJECTION_SQL,
@@ -628,6 +629,12 @@ describe("assertTermParentsOnTarget", () => {
     await expect(attempt).rejects.toThrow(/districts d1 label of d1: 2 term\(s\)/);
     await expect(attempt).rejects.toThrow(/candidates c-b label of c-b: 1 term\(s\)/);
     await expect(attempt).rejects.not.toThrow(/candidates c-a/);
+  });
+});
+
+describe("retired term holders", () => {
+  it("covers both deleted and merged-away candidates", () => {
+    expect(RETIRED_TERM_HOLDERS_SQL).toMatch(/deleted_at IS NOT NULL OR c\.merged_into_candidate_id IS NOT NULL/);
   });
 });
 

@@ -127,7 +127,7 @@ and the apply, it inserts those profiles and mirrors `officeholder_terms`:
 terms are inserted, updated **and deleted** to match the local table, by id. The
 local roster is the only writer of that table, so local always wins. Unlike the
 rows above, a term is never skipped: if the target lacks its office or district,
-or its candidate is missing, deleted or merged there, the run stops, lists every
+or its candidate is missing there or deleted or merged on either side, the run stops, lists every
 such row, and writes nothing. It also refuses when the local table is empty but
 the target's is not. Read `officials.deletions` in the dry run before applying.
 
