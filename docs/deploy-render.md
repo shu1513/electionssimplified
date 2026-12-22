@@ -119,6 +119,18 @@ promoting first, a retired one is a divergence to resolve by hand. Read the
 `skipped` counts in the dry run before applying; the console shows the first
 ten skips, and `--report-file` captures the complete list.
 
+**Current officials are opt-in.** By default the tool leaves
+`officeholder_terms` alone and holds back candidate profiles that only officials
+data needs (a term, but no race and no record); the report gives the count as
+`officials.heldBackCandidates`. With `--include-officials`, on both the dry run
+and the apply, it inserts those profiles and mirrors `officeholder_terms`:
+terms are inserted, updated **and deleted** to match the local table, by id. The
+local roster is the only writer of that table, so local always wins. Unlike the
+rows above, a term is never skipped: if the target lacks its office or district,
+or its candidate is missing, deleted or merged there, the run stops, lists every
+such row, and writes nothing. It also refuses when the local table is empty but
+the target's is not. Read `officials.deletions` in the dry run before applying.
+
 ### Promoting researched data into a populated database
 
 `npm run research:promote` copies researched rows from the local database to
