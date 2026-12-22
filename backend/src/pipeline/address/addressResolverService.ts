@@ -31,6 +31,11 @@ import {
 } from "./addressDistrictLookup.js";
 import { lookupLocalSpecialDistrictKeys } from "./localSpecialDistrictEligibility.js";
 import {
+  applyMichiganSenate2027Redistricting,
+  MICHIGAN_SENATE_2027_GEOCODER_OPTIONS,
+  staleMichiganSenateKey,
+} from "./michiganSenate2027Redistricting.js";
+import {
   applyUsHouse2026Redistricting,
   locateCensusBlockInteriorPoint,
   lookupUsHouse120thDistrict,
@@ -519,12 +524,16 @@ export async function resolveAddressToDistricts(
     const geocodeCoordinates =
       options.geocodeCoordinates ??
       ((input: CensusAddressCoordinates) => geocodeCoordinatesWithCensus(input, geocoderOptions));
+    const { coordinates } = options;
     try {
-      const located = await geocodeCoordinates(options.coordinates);
-      const keyResolution = await applyUsHouse2026Redistricting(
-        resolveAddressDistrictKeysFromGeographies(located.geographies),
-        options.coordinates,
-        lookupUsHouse120th
+      const located = await geocodeCoordinates(coordinates);
+      const keyResolution = await applyMichiganSenate2027Redistricting(
+        await applyUsHouse2026Redistricting(
+          resolveAddressDistrictKeysFromGeographies(located.geographies),
+          coordinates,
+          lookupUsHouse120th
+        ),
+        () => geocodeCoordinatesWithCensus(coordinates, { ...geocoderOptions, ...MICHIGAN_SENATE_2027_GEOCODER_OPTIONS })
       );
       // Zero keys means the point matched no supported geography (bad
       // coordinates, or a Census data gap) — let the address-string path
@@ -563,7 +572,9 @@ export async function resolveAddressToDistricts(
     ? await readAddressLookupCache(options.cache, cacheKey).catch(() => null)
     : null;
 
-  const resolved = cached
+  // An entry written before Michigan's new Senate lines took effect holds the
+  // old district for up to 14 days; look the address up again instead.
+  const resolved = cached && !staleMichiganSenateKey(cached.district_keys)
     ? cached
     : await (async () => {
         const geocoded = await geocodeAddress(address).catch((error: unknown) => {
@@ -582,7 +593,10 @@ export async function resolveAddressToDistricts(
         const lookupPoint = usHouseKeyNeedsRedistrictingOverride(geocodedKeys.district_keys)
           ? ((await locateBlockInteriorPoint(address)) ?? geocoded.coordinates)
           : geocoded.coordinates;
-        const keyResolution = await applyUsHouse2026Redistricting(geocodedKeys, lookupPoint, lookupUsHouse120th);
+        const keyResolution = await applyMichiganSenate2027Redistricting(
+          await applyUsHouse2026Redistricting(geocodedKeys, lookupPoint, lookupUsHouse120th),
+          () => geocodeAddressWithCensusFallbacks(address, { ...geocoderOptions, ...MICHIGAN_SENATE_2027_GEOCODER_OPTIONS })
+        );
         const value = {
           matched_address: geocoded.matched_address,
           coordinates: geocoded.coordinates,
