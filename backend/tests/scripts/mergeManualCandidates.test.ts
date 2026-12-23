@@ -1107,6 +1107,42 @@ describe("runMergeCandidates", () => {
     );
   });
 
+  const bothHoldOffice = () => ({
+    "'public.candidates'::regclass": [
+      [{ table_name: "public.officeholder_terms", column_name: "candidate_id" }],
+    ],
+    "FROM public.officeholder_terms WHERE candidate_id": [[{ n: "1" }], [{ n: "1" }]],
+  });
+  const REHOME_TERMS_SQL = "UPDATE public.officeholder_terms SET candidate_id";
+
+  it("moves office terms onto a survivor who holds other terms", async () => {
+    const { query, calls } = buildClient(happyResponses(bothHoldOffice()));
+
+    const result = await run({ query });
+
+    expect(result.otherTables).toEqual([
+      { table: "public.officeholder_terms", column: "candidate_id", rowsRehomed: 1 },
+    ]);
+    const update = calls.find((call) => call.text.includes(REHOME_TERMS_SQL));
+    expect(update?.values).toEqual([MERGED, SURVIVOR]);
+  });
+
+  it("refuses when both hold seats of the same office and district at the same time", async () => {
+    const { query, calls } = buildClient(
+      happyResponses({
+        ...bothHoldOffice(),
+        "FROM public.officeholder_terms d": [
+          [{ office: "City Council Member", district: "Baudette city", seats: "At-Large 1 / At-Large 4" }],
+        ],
+      })
+    );
+
+    await expect(run({ query })).rejects.toThrow(
+      /same office and district at the same time: City Council Member, Baudette city \(At-Large 1 \/ At-Large 4\)/
+    );
+    expect(calls.some((call) => call.text.includes(REHOME_TERMS_SQL))).toBe(false);
+  });
+
   it("collapses merge chains onto the survivor", async () => {
     const { query, calls } = buildClient(
       happyResponses({
