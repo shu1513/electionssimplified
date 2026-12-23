@@ -438,6 +438,28 @@ const SEED_OFFICES: SeedOffice[] = [
     ].join("\n"),
   },
   {
+    // Harris County, Texas elects a county attorney for civil matters beside a
+    // district attorney for crimes. Reached by a rule in officeMatcher.ts, not
+    // by an alias: elsewhere "County Attorney" is the prosecutor (migration 400).
+    scope: "county",
+    canonicalName: "County Attorney (Civil Cases)",
+    summary: [
+      "Advising county officials on what they can legally do",
+      "Handling lawsuits involving the county",
+      "Reviewing county contracts",
+    ].join("\n"),
+  },
+  {
+    // Philadelphia's City Commissioners, who run elections (migration 400).
+    scope: "county",
+    canonicalName: "Election Commissioner",
+    summary: [
+      "Running elections, including polling places and mail ballots",
+      "Registering voters and keeping voter records",
+      "Counting the votes and certifying the results",
+    ].join("\n"),
+  },
+  {
     scope: "county",
     canonicalName: "County Clerk and Recorder",
     summary: [
@@ -1945,6 +1967,17 @@ const SEED_OFFICE_ALIASES: SeedOfficeAlias[] = [
     scope: "county",
     officeCanonicalName: "County Clerk and Recorder",
     aliasText: "Clerk and Recorder",
+  },
+  {
+    scope: "county",
+    officeCanonicalName: "Election Commissioner",
+    aliasText: "Election Commissioner",
+  },
+  {
+    // Philadelphia. The place alias of the same name is a council member.
+    scope: "county",
+    officeCanonicalName: "Election Commissioner",
+    aliasText: "City Commissioner",
   },
   {
     scope: "county",

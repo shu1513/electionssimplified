@@ -59,6 +59,7 @@ const COUNTY_LEVEL_JUDGE_CANONICAL_NAME = "County Level Judge";
 const PLACE_LEVEL_JUDGE_CANONICAL_NAME = "Place Level Judge";
 const CLERK_OF_COURT_CANONICAL_NAME = "Clerk of Court";
 const COUNTY_CLERK_CANONICAL_NAME = "County Clerk";
+const CIVIL_COUNTY_ATTORNEY_CANONICAL_NAME = "County Attorney (Civil Cases)";
 const JUSTICE_OF_THE_PEACE_CANONICAL_NAME = "Justice of the Peace";
 const COUNTY_COMMISSIONER_CANONICAL_NAME = "County Commissioner";
 const MAGISTRATE_CANONICAL_NAME = "Magistrate";
@@ -1087,6 +1088,25 @@ function isCombinedCountyDistrictClerkTitle(input: {
   return input.scope === "county" && COMBINED_COUNTY_DISTRICT_CLERK_PATTERN.test(input.officialBallotTitle);
 }
 
+// Harris County, Texas elects a county attorney for the county's civil matters
+// (Tex. Gov't Code 45.201) beside a district attorney for crimes (43.180).
+// Everywhere else on file "County Attorney" is the county's prosecutor and the
+// alias to District Attorney is right, so this names the one county. Other
+// Texas counties split the work differently and need their own check first.
+function isHarrisCountyAttorneyTitle(input: {
+  scope: ElectionDistrictType;
+  state: string;
+  districtName: string;
+  officialBallotTitle: string;
+}): boolean {
+  return (
+    input.scope === "county" &&
+    /^(?:tx|texas)$/i.test(input.state.trim()) &&
+    /^harris county\b/i.test(input.districtName.trim()) &&
+    /\bcounty attorney\b/i.test(input.officialBallotTitle)
+  );
+}
+
 function isKentuckyState(state: string): boolean {
   const normalized = state.trim().toLowerCase();
   return normalized === "ky" || normalized === "kentucky";
@@ -1513,6 +1533,24 @@ export class OfficeMatcher {
       }
     }
 
+    // Ahead of the "county attorney" -> District Attorney alias.
+    if (isHarrisCountyAttorneyTitle(input)) {
+      const office = findSingleScopeOffice(
+        await this.loadOffices(input.scope),
+        CIVIL_COUNTY_ATTORNEY_CANONICAL_NAME
+      );
+      if (office) {
+        return {
+          officeId: office.id,
+          method: "deterministic_fallback",
+          confidence: 1,
+          normalizedAlias,
+          aliasMemoryKey: titleMatcherKey,
+          shouldPersistAlias: false,
+        };
+      }
+    }
+
     // Colorado elects its University of Colorado regents and State Board of
     // Education members by congressional district, on the us_house row's
     // ballot ("Regent of the University of Colorado - Congressional District
@@ -1841,10 +1879,17 @@ export class OfficeMatcher {
     const titleTokens = toMatcherTokens(titleMatcherKey);
     // The token scorer can pull judicial-sounding executive titles (Texas "County
     // Judge") into a judge office; the entry's non-judicial contest family wins.
-    const scoreableOffices =
-      input.discoveryContestFamily === "non_judicial_office"
-        ? offices.filter((office) => !isJudicialOfficeCanonicalName(office.canonicalName))
-        : offices;
+    // The civil county attorney is reached only by its own rule above: by shared
+    // words alone it would take prosecutor titles ("Prosecuting Attorney,
+    // Kosciusko County", Indiana).
+    const scoreableOffices = offices.filter(
+      (office) =>
+        office.canonicalName !== CIVIL_COUNTY_ATTORNEY_CANONICAL_NAME &&
+        !(
+          input.discoveryContestFamily === "non_judicial_office" &&
+          isJudicialOfficeCanonicalName(office.canonicalName)
+        )
+    );
     const scored = scoreableOffices
       .map((office) => ({
         officeId: office.id,
