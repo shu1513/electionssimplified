@@ -441,6 +441,19 @@ export function supportsExistingOfficeholderElection(
     && ["primary", "general", "runoff", "special"].includes(election.election_stage ?? "");
 }
 
+// City rosters often list no party, so officials are stored as Nonpartisan. An explicit
+// party replacement may fill that placeholder; a different stored party still blocks.
+export function existingOfficeholderPartyMatches(
+  storedParty: string,
+  sourcedParty: string | undefined,
+  replacesParty: boolean
+): boolean {
+  if (!sourcedParty) return true;
+  const stored = canonicalizeParty(storedParty);
+  return stored === canonicalizeParty(sourcedParty)
+    || (replacesParty && stored === canonicalizeParty("Nonpartisan"));
+}
+
 async function verifyExistingOfficeholder(
   db: Pick<PoolClient, "query">,
   input: {
@@ -448,10 +461,11 @@ async function verifyExistingOfficeholder(
     election: ElectionContextRow;
     ballotName: string;
     party: string | undefined;
+    replacesParty: boolean;
     runningMateOf: string | null;
   }
 ): Promise<void> {
-  const { candidateId, election, ballotName, party, runningMateOf } = input;
+  const { candidateId, election, ballotName, party, replacesParty, runningMateOf } = input;
   const result = await db.query<{
     display_name: string | null;
     first_name: string;
@@ -489,7 +503,7 @@ async function verifyExistingOfficeholder(
 
   const nameMatches = [candidate.display_name, [candidate.first_name, candidate.last_name].join(" ")]
     .some((name) => name && existingOfficeholderNameMatches(name, ballotName, candidate.last_name));
-  if (!nameMatches || (party && canonicalizeParty(candidate.party) !== canonicalizeParty(party))) {
+  if (!nameMatches || !existingOfficeholderPartyMatches(candidate.party, party, replacesParty)) {
     throw new Error("The existing candidate's name and party must match the source-backed roster profile.");
   }
 }
@@ -993,7 +1007,7 @@ async function main(): Promise<void> {
     }
 
     const existingOfficeholder = existingCandidateId && rosterHints
-      ? { candidateId: existingCandidateId, election, ballotName: rosterHints.displayName, party: rosterParty, runningMateOf }
+      ? { candidateId: existingCandidateId, election, ballotName: rosterHints.displayName, party: rosterParty, replacesParty: overwriteProfileFields.has("party"), runningMateOf }
       : null;
     if (existingOfficeholder) {
       if (researchMode !== "state_level"

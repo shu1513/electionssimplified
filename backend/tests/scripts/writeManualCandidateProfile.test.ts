@@ -6,6 +6,7 @@ import {
   applyConfirmedGaps,
   buildCandidateProfileQualityGaps,
   existingOfficeholderNameMatches,
+  existingOfficeholderPartyMatches,
   matchesExistingOfficeholderElectionStage,
   noPublicInfoNextStep,
   supportsExistingOfficeholderElection,
@@ -340,6 +341,19 @@ describe("existing officeholder ballot name", () => {
   it("rejects differing middle initials and names", () => {
     expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael D. Adams")).toBe(false);
     expect(existingOfficeholderNameMatches("Michael G. Adams", "Andrew G. Adams")).toBe(false);
+  });
+});
+
+describe("existing officeholder party", () => {
+  it("fills a Nonpartisan placeholder only on an explicit party replacement", () => {
+    expect(existingOfficeholderPartyMatches("Nonpartisan", "Democratic", true)).toBe(true);
+    expect(existingOfficeholderPartyMatches("Nonpartisan", "Democratic", false)).toBe(false);
+  });
+
+  it("still blocks a different stored party", () => {
+    expect(existingOfficeholderPartyMatches("Republican", "Democratic", true)).toBe(false);
+    expect(existingOfficeholderPartyMatches("Democratic", "Democratic", false)).toBe(true);
+    expect(existingOfficeholderPartyMatches("Republican", undefined, false)).toBe(true);
   });
 });
 
