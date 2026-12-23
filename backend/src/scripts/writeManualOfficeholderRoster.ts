@@ -24,6 +24,8 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // Sharing a name is not enough when the two names clearly belong to different
 // people: different suffixes (Jr. / III) or different middle names (David
 // Brent Moore / David Andrew Moore) never match; see nameDetailsConflict.
+// When the names alone cannot tell two people apart, not_candidate_ids on the
+// new_candidate rules out the stored people it is not.
 //
 // Seats are applied in payload order. For each one:
 //   - same seat, same term_start, same holder already stored: refresh
@@ -149,6 +151,8 @@ function usage(): string {
     '  ("display_name" and "party" are optional). The one live candidate with the same name in the',
     "  district's state is linked; when there is none, a minimal profile is created. Names whose",
     "  suffixes (Jr. / III) or middle names differ are different people and never match.",
+    '  If a same-name candidate was checked and is someone else, add "not_candidate_ids": ["uuid"]',
+    "  to new_candidate; that profile is then never linked.",
     "",
     "See backend/src/contracts/officeholderRosterPayloadContract.ts.",
   ].join("\n");
@@ -404,7 +408,8 @@ async function loadLiveStateCandidates(client: PoolClient, state: string): Promi
 // Gives every payload seat its holder. A new_candidate is matched to the one
 // live candidate in the district's state who shares a name with it (first +
 // last name or display name, on either side) and whose names do not show a
-// different person (nameDetailsConflict), or created. A created person
+// different person (nameDetailsConflict) and who is not ruled out by
+// not_candidate_ids, or created. A created person
 // joins the state's list, and every resolved seat adds its names to the
 // person it resolved to, so the same person on a later seat resolves to the
 // same entry whichever of those names that seat uses.
@@ -481,16 +486,29 @@ async function resolveSeatHolders(input: {
       candidatesByState.set(state, stateCandidates);
     }
 
-    const matches = stateCandidates.filter(
+    const sameName = stateCandidates.filter((row) => personNames.some((name) => row.names.has(name)));
+    // An id that rules nobody out is a mistake (a typo, or a profile merged or
+    // renamed since the check). Ignoring it could link the wrong person.
+    const ruledOut = new Set(person.not_candidate_ids);
+    const unused = person.not_candidate_ids.filter((id) => !sameName.some((row) => row.id === id));
+    if (unused.length > 0) {
+      throw new Error(
+        `${label} new_candidate ${person.display_name} not_candidate_ids ${unused.join(", ")} ` +
+          `not found among live candidates with that name in ${state}; check who the name belongs to again`
+      );
+    }
+
+    const matches = sameName.filter(
       (row) =>
-        personNames.some((name) => row.names.has(name)) &&
+        !(row.id !== null && ruledOut.has(row.id)) &&
         !row.details.some((detail) => personDetails.some((own) => nameDetailsConflict(detail, own)))
     );
     if (matches.length > 1) {
       const ids = matches.map((row) => row.id ?? `the new candidate from ${row.created_by}`);
       throw new Error(
         `${label} new_candidate ${person.display_name} matches more than one live candidate in ${state} ` +
-          `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate`
+          `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate, ` +
+          `or list the ones who are someone else in not_candidate_ids`
       );
     }
 

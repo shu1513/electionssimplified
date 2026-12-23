@@ -10,7 +10,9 @@ import { normalizeHttpUrl } from "../utils/normalizeHttpUrl.js";
 //   - candidate_id: the holder's row in public.candidates;
 //   - new_candidate: a holder with no candidate profile yet. The writer links
 //     the one live candidate with the same name in the district's state, or
-//     creates a minimal profile when there is none;
+//     creates a minimal profile when there is none. not_candidate_ids lists
+//     same-name candidates checked and found to be someone else, so they are
+//     never linked;
 //   - vacancy: true: a confirmed empty seat.
 //
 // Dates are ISO 8601. A date-only value means midnight America/New_York on
@@ -27,6 +29,9 @@ export type OfficeholderRosterNewCandidate = {
   party: string;
   // The page that names the person.
   source_url: string;
+  // public.candidates ids of people who share the name but were checked and
+  // are not this person. Usually empty.
+  not_candidate_ids: string[];
 };
 
 export type OfficeholderRosterSeat = {
@@ -73,7 +78,14 @@ const ISO_DATE_OR_TIMESTAMP_PATTERN =
 const DATE_FORMAT_HINT =
   'an ISO 8601 date ("2027-01-01", midnight America/New_York) or a timestamp with an offset ("2027-01-03T12:00:00-05:00")';
 
-const NEW_CANDIDATE_KEYS: readonly string[] = ["first_name", "last_name", "display_name", "party", "source_url"];
+const NEW_CANDIDATE_KEYS: readonly string[] = [
+  "first_name",
+  "last_name",
+  "display_name",
+  "party",
+  "source_url",
+  "not_candidate_ids",
+];
 
 const NEW_YORK_HOUR_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -188,6 +200,25 @@ function parseOfficeholderRosterNewCandidate(value: unknown, label: string): Off
     return { ok: false, reason: `${label} source_url must be valid https URL: ${value.source_url}` };
   }
 
+  const notCandidateIds: string[] = [];
+  if (!isAbsent(value.not_candidate_ids)) {
+    if (!Array.isArray(value.not_candidate_ids)) {
+      return { ok: false, reason: `${label} not_candidate_ids must be an array of UUIDs when present` };
+    }
+    for (const entry of value.not_candidate_ids) {
+      const id = parseUuid(entry);
+      if (!id) {
+        return {
+          ok: false,
+          reason: `${label} not_candidate_ids must hold only UUIDs (public.candidates.id): ${String(entry)}`,
+        };
+      }
+      if (!notCandidateIds.includes(id)) {
+        notCandidateIds.push(id);
+      }
+    }
+  }
+
   const firstName = normalizeText(value.first_name);
   const lastName = normalizeText(value.last_name);
   return {
@@ -200,6 +231,7 @@ function parseOfficeholderRosterNewCandidate(value: unknown, label: string): Off
         : `${firstName} ${lastName}`,
       party: isNonEmptyString(value.party) ? normalizeText(value.party) : "Unknown",
       source_url: sourceUrl,
+      not_candidate_ids: notCandidateIds,
     },
   };
 }

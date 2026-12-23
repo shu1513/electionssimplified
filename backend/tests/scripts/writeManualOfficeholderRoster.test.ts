@@ -1164,4 +1164,63 @@ describe("runManualOfficeholderRosterWrite", () => {
     expect(db.candidateInserts()).toHaveLength(1);
     expect(db.writes()[0]?.values[0]).toBe(NEW_CANDIDATE_ID);
   });
+
+  it("creates a separate person when not_candidate_ids rules out the same-name candidate", async () => {
+    const db = fakeDatabase({ candidates: [candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA })] });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ not_candidate_ids: [OTHER_CANDIDATE_ID] })] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      inserted: 1,
+      candidates_created: 1,
+      changes: [{ candidate_id: NEW_CANDIDATE_ID, candidate_action: "created" }],
+    });
+    expect(db.writes()[0]?.values[0]).toBe(NEW_CANDIDATE_ID);
+  });
+
+  it("matches the separate person it created when a not_candidate_ids payload runs again", async () => {
+    const db = fakeDatabase({
+      candidates: [
+        candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA }),
+        candidate({ id: NEW_CANDIDATE_ID, ...ALEX_RIVERA }),
+      ],
+      terms: [term({ candidate_id: NEW_CANDIDATE_ID })],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ not_candidate_ids: [OTHER_CANDIDATE_ID] })] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      inserted: 0,
+      updated: 1,
+      candidates_created: 0,
+      changes: [{ candidate_id: NEW_CANDIDATE_ID, candidate_action: "matched" }],
+    });
+    expect(db.candidateInserts()).toHaveLength(0);
+  });
+
+  it("fails the whole payload when a not_candidate_ids entry rules nobody out", async () => {
+    // A real candidate, but with another name: the id is a mistake.
+    const db = fakeDatabase({
+      candidates: [candidate(), candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA })],
+    });
+
+    await expect(
+      runManualOfficeholderRosterWrite({
+        options: options(),
+        rawPayload: { seats: [newCandidateSeat({ not_candidate_ids: [CANDIDATE_ID] })] },
+        pool: db.pool,
+      })
+    ).rejects.toThrow(`not_candidate_ids ${CANDIDATE_ID} not found among live candidates with that name in NC`);
+    expect(db.candidateInserts()).toHaveLength(0);
+    expect(db.writes()).toHaveLength(0);
+    expect(db.sent("ROLLBACK")).toBe(true);
+  });
 });

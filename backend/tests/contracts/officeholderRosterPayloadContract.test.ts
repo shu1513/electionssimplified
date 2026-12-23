@@ -114,8 +114,29 @@ describe("parseOfficeholderRosterPayload", () => {
         display_name: "Alex De la Cruz",
         party: "Unknown",
         source_url: NEW_CANDIDATE_SOURCE_URL,
+        not_candidate_ids: [],
       });
     }
+  });
+
+  it("accepts not_candidate_ids, normalizes the ids, and drops repeats", () => {
+    const id = "00000000-0000-4000-8000-0000000000ab";
+    const parsed = parseOfficeholderRosterPayload({
+      seats: [newCandidateSeat({ not_candidate_ids: [` ${id.toUpperCase()} `, id] })],
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.payload.seats[0]?.new_candidate?.not_candidate_ids).toEqual([id]);
+    }
+  });
+
+  it("requires not_candidate_ids to be an array of UUIDs", () => {
+    expect(reasonOf({ seats: [newCandidateSeat({ not_candidate_ids: "abc" })] })).toContain(
+      "seats[0] new_candidate not_candidate_ids must be an array of UUIDs"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ not_candidate_ids: ["abc"] })] })).toContain(
+      "seats[0] new_candidate not_candidate_ids must hold only UUIDs"
+    );
   });
 
   it("keeps a given display_name and party on a new_candidate", () => {
