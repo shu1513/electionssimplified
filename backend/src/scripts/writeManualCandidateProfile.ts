@@ -417,11 +417,10 @@ export function matchesExistingOfficeholderElectionStage(
     && election.election_sources?.some((source) => normalizeHttpUrl(source) === generalElectionRunoffSource) === true;
 }
 
-// A consolidated city-county stores its mayor (a place office) on the county row.
 const EXISTING_OFFICEHOLDER_OFFICE_SCOPES: Readonly<Record<string, readonly string[]>> = {
   state_lower: ["state_lower"],
   state_upper: ["state_upper"],
-  county: ["county", "place"],
+  county: ["county"],
   place: ["place"],
 };
 
@@ -466,9 +465,17 @@ async function verifyExistingOfficeholder(
        AND EXISTS (
          SELECT 1
          FROM public.officeholder_terms term
-         JOIN public.elections e ON e.id = $3::uuid AND e.district_id = term.district_id
+         JOIN public.elections e ON e.id = $3::uuid
          JOIN public.offices o ON o.id = term.office_id
+         JOIN public.districts term_district ON term_district.id = term.district_id
+         JOIN public.districts election_district ON election_district.id = e.district_id
          WHERE term.candidate_id = c.id AND term.term_end >= e.election_date
+           -- A consolidated city-county (Jacksonville) keeps its mayor's term on the
+           -- county row, while the election validator only takes the race on the city row.
+           AND (term.district_id = e.district_id
+             OR (o.scope = 'place' AND term_district.district_type = 'county'
+               AND election_district.district_type = 'place'
+               AND election_district.state = term_district.state))
            AND (NOT $5::boolean OR (term.verified_at IS NOT NULL AND NOT term.is_vacancy))
            AND (($4::boolean AND o.canonical_name = 'Lieutenant Governor')
              OR (NOT $4::boolean AND term.office_id = e.office_id))

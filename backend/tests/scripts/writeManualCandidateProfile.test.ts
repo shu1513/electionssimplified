@@ -402,11 +402,11 @@ describe("existing officeholder election context", () => {
     expect(supportsExistingOfficeholderElection(stateHouse, true)).toBe(false);
   });
 
-  it("supports city and county offices, including a mayor stored on a consolidated county", () => {
+  it("supports city and county offices only in their own scope", () => {
     const local = (district_type: string, office_scope: string) => ({ ...stateHouse, district_type, office_scope });
     expect(supportsExistingOfficeholderElection(local("place", "place"), false)).toBe(true);
     expect(supportsExistingOfficeholderElection(local("county", "county"), false)).toBe(true);
-    expect(supportsExistingOfficeholderElection(local("county", "place"), false)).toBe(true);
+    expect(supportsExistingOfficeholderElection(local("county", "place"), false)).toBe(false);
     expect(supportsExistingOfficeholderElection(local("place", "county"), false)).toBe(false);
     expect(supportsExistingOfficeholderElection(local("place", "place"), true)).toBe(false);
   });
