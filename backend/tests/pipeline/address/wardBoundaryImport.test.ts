@@ -301,6 +301,38 @@ describe("ward election plan and import", () => {
       { sourceUrl: "u", trimSourceUrl: null, sourceSha256: "a".repeat(64), boundaries: [] }, plan)).rejects.toThrow("does not list");
   });
 
+  it("leaves a numbered seat the whole jurisdiction elects on its row", async () => {
+    const parsed = parseWardBoundaryImport(payload({
+      office: "City Council Member",
+      seats: [{ seat: "1", source_value: "1" }],
+      jurisdiction_wide_seats: ["10"],
+    }));
+    expect(parsed.source.match.values).toEqual(["1"]);
+    const plan = await planWardElections(fakeDb(), parsed);
+    expect(plan.seats.flatMap((entry) => entry.elections.map((election) => election.id))).toEqual(["e1"]);
+    expect(plan.jurisdiction_wide.map((entry) => entry.id)).toEqual(["e10"]);
+    expect(plan.unmatched).toEqual([]);
+  });
+
+  it("still reports a seat in neither list", async () => {
+    const plan = await planWardElections(fakeDb(), parseWardBoundaryImport(payload({
+      office: "City Council Member",
+      seats: [{ seat: "1", source_value: "1" }],
+      jurisdiction_wide_seats: ["7"],
+    })));
+    expect(plan.jurisdiction_wide).toEqual([]);
+    expect(plan.unmatched.map((entry) => entry.id)).toEqual(["e10"]);
+  });
+
+  it("refuses jurisdiction-wide seats that are also on the map, malformed, or without an office", () => {
+    const parse = (overrides: Record<string, unknown>) => () =>
+      parseWardBoundaryImport(payload({ office: "City Council Member", ...overrides }));
+    expect(parse({ jurisdiction_wide_seats: ["2"] })).toThrow("repeat a seat label");
+    expect(parse({ jurisdiction_wide_seats: ["At-Large"] })).toThrow("jurisdiction_wide_seats[0]");
+    expect(parse({ jurisdiction_wide_seats: [7] })).toThrow("as strings");
+    expect(parse({ jurisdiction_wide_seats: ["7"], office: null })).toThrow("needs the body's catalog office");
+  });
+
   it("refuses a plan whose seats span two offices unless the payload names one", async () => {
     const parsed = parseWardBoundaryImport(payload());
     await expect(planWardElections(fakeDb({ mixedOffices: true }), parsed)).rejects.toThrow("several offices (City Council Member, County Commissioner)");

@@ -19,7 +19,8 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // moves to which ward; a write refetches and requires that hash in the
 // payload's expected_source_sha256. A body that uses another body's wards only
 // inside its own limits adds trim_to {kind, url, field, value}, the one
-// official area to trim every ward to:
+// official area to trim every ward to. Numbered seats that the whole
+// jurisdiction elects go in jurisdiction_wide_seats; their elections stay put:
 //   npm run manual:ward-boundaries:import -- --file payload.json
 //   npm run manual:ward-boundaries:import -- --file payload.json --write --reviewed
 function readFlag(argv: readonly string[], name: string): string {
@@ -71,6 +72,9 @@ async function main(): Promise<void> {
           ...(boundary.exclusion_geometry === null ? {} : { landKeptPercent: boundary.kept_percent }),
           elections: plan.seats.find((entry) => entry.seat === boundary.seat)?.elections.map((election) => election.official_ballot_title) ?? [],
         })),
+        ...(payload.jurisdiction_wide_seats.length === 0 ? {} : {
+          jurisdictionWideTitles: plan.jurisdiction_wide.map((entry) => entry.official_ballot_title),
+        }),
         unmatchedTitles: plan.unmatched.map((entry) => entry.official_ballot_title),
       }, null, 2));
       return;

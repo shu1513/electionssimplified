@@ -172,6 +172,11 @@ lookup already leaves out with the usual edge margin. The dry run prints
 `landKeptPercent` for each seat. Example: Lexington, NC, whose school board
 uses the city wards but only where they lie in the school district.
 
+Some bodies number their countywide or citywide seats too (Hillsborough
+County, FL elects commission districts 5 to 7 countywide). List those in
+`jurisdiction_wide_seats`, with `office` set: their elections stay on the
+jurisdiction row, and the dry run prints them as `jurisdictionWideTitles`.
+
 ## Open questions
 
 - One generic state-board type, or one type per body (BOE, NH Executive
