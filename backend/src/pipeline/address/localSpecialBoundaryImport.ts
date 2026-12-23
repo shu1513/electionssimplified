@@ -324,8 +324,13 @@ function isDegenerateRing(ring: unknown): boolean {
  * each a few points and under a square metre; the boundary check rejects
  * the smallest of them as zero-area. */
 const SLIVER_AREA_SQ_DEG = 1e-9;
+/** The same for a whole piece the boundary check already rejects. Its box may
+ * be larger (about a hundred square metres), since a thin diagonal needle has
+ * a wide box and no area: Campbell County VA's precinct 401 carries one six
+ * metres long. */
+const SPECK_AREA_SQ_DEG = 1e-8;
 
-function isSliverRing(ring: unknown): boolean {
+function isSliverRing(ring: unknown, limit = SLIVER_AREA_SQ_DEG): boolean {
   if (!Array.isArray(ring) || ring.length === 0) return false;
   // Bounding-box area bounds the enclosed area from above and, unlike the
   // shoelace sum, cannot read zero for a self-crossing ring of real extent.
@@ -337,7 +342,7 @@ function isSliverRing(ring: unknown): boolean {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   }
-  return (maxX - minX) * (maxY - minY) < SLIVER_AREA_SQ_DEG;
+  return (maxX - minX) * (maxY - minY) < limit;
 }
 
 /** Official layers sometimes carry a hole with no area (a digitizing slip:
@@ -360,10 +365,21 @@ export function dropDegenerateHoles(geometry: unknown): unknown {
   if (geometry.type === "MultiPolygon") {
     const pieces = geometry.coordinates.map(clean);
     const real = pieces.filter((polygon) => !Array.isArray(polygon) || !(isDegenerateRing(polygon[0]) ||
-      (isSliverRing(polygon[0]) && !isValidLocalBoundaryGeometry({ type: "Polygon", coordinates: [polygon[0]] }))));
+      (isSliverRing(polygon[0], SPECK_AREA_SQ_DEG) && !isValidLocalBoundaryGeometry({ type: "Polygon", coordinates: [polygon[0]] }))));
     return { ...geometry, coordinates: real.length > 0 ? real : pieces };
   }
   return geometry;
+}
+
+/** A feature with no shape, or whose every piece is a sliver the boundary
+ * check cannot use. */
+function isSpeck(geometry: unknown): boolean {
+  if (geometry === null || geometry === undefined) return true;
+  if (!isRecord(geometry) || !Array.isArray(geometry.coordinates) || isValidLocalBoundaryGeometry(geometry)) return false;
+  const pieces = geometry.type === "Polygon" ? [geometry.coordinates]
+    : geometry.type === "MultiPolygon" ? geometry.coordinates : [];
+  return pieces.length > 0 && pieces.every((piece) =>
+    Array.isArray(piece) && (isDegenerateRing(piece[0]) || isSliverRing(piece[0], SPECK_AREA_SQ_DEG)));
 }
 
 class ArcGisQueryError extends Error {}
@@ -588,13 +604,23 @@ export async function fetchSourceFeatures(
   for (const feature of features) {
     const grouped = regroupMisnestedRings(feature.geometry);
     feature.geometry = dropDegenerateHoles(spec.kind === "arcgis" ? nestExplodedHoles(grouped) : grouped);
+  }
+  const valueOf = (feature: Record<string, unknown>) =>
+    String((feature.properties as Record<string, unknown>)[spec.match.field]).trim();
+  const drawn = new Set(features.filter((feature) => isValidLocalBoundaryGeometry(feature.geometry)).map(valueOf));
+  // A dissolved layer can also carry a whole feature that is only a speck
+  // (Virginia's statewide precinct layer has a few, some with no shape at
+  // all). It adds no territory, so skip it while the value has a real piece.
+  const usable = features.filter((feature) =>
+    !(spec.dissolve && drawn.has(valueOf(feature)) && isSpeck(feature.geometry)));
+  for (const feature of usable) {
     if (!isValidLocalBoundaryGeometry(feature.geometry)) {
       throw new Error(`Official boundary source returned unusable geometry for ${spec.match.field}=${String((feature.properties as Record<string, unknown>)[spec.match.field])}`);
     }
   }
-  features.sort((a, b) => String((a.properties as Record<string, unknown>)[spec.match.field])
+  usable.sort((a, b) => String((a.properties as Record<string, unknown>)[spec.match.field])
     .localeCompare(String((b.properties as Record<string, unknown>)[spec.match.field])));
-  return { url: url.toString(), features };
+  return { url: url.toString(), features: usable };
 }
 
 function polygonsOf(geometry: unknown): Polygon[] {
