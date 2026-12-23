@@ -148,6 +148,23 @@ describe("seat matching", () => {
     expect(seatPattern("11").test("Independent School District No. 11 Board Member")).toBe(false);
   });
 
+  it("reads a Roman numeral in the title as the same seat number", () => {
+    const seats = ["1", "2", "3", "4", "5", "6", "9", "10", "14"].map((seat) => ({ seat, source_values: [seat] }));
+    expect(matchSeat("Henderson City Council Ward III", seats)?.seat).toBe("3");
+    expect(matchSeat("Council Member Ward IV", seats)?.seat).toBe("4");
+    expect(matchSeat("Council Member Ward V", seats)?.seat).toBe("5");
+    expect(matchSeat("Council Member Ward VI", seats)?.seat).toBe("6");
+    expect(matchSeat("Honolulu Councilmember, Dist IX", seats)?.seat).toBe("9");
+    expect(matchSeat("Alderman, District XIV", seats)?.seat).toBe("14");
+    expect(matchSeat("Milton City Council Ward I Seat I", seats)?.seat).toBe("1");
+    expect(matchSeat("Council Member Ward VII", seats)).toBeNull();
+    expect(matchSeat("Council Member, District C", seats)).toBeNull();
+    expect(seatPattern("1").test("District Attorney")).toBe(false);
+    expect(seatPattern("1").test("School District I Board Member")).toBe(false);
+    expect(seatPattern("1A").test("Council Member Ward I")).toBe(false);
+    expect(() => matchSeat("Council Member Wards, Ward I and Ward 2", seats)).toThrow("more than one seat");
+  });
+
   it("leaves at-large titles and unrelated titles alone", () => {
     const seats = [{ seat: "3", source_values: ["3"] }, { seat: "5", source_values: ["5"] }];
     expect(matchSeat("School Board Member District 3 - At Large", seats)).toBeNull();
