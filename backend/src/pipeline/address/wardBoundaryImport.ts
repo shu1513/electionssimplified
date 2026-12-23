@@ -326,11 +326,20 @@ export async function fetchWardLayer(payload: WardBoundaryImport, fetchImpl?: Fe
   return { sourceUrl: url, trimSourceUrl: trim?.url ?? null, sourceSha256, boundaries };
 }
 
+const ROMAN_TENS = ["", "X", "XX", "XXX", "XL", "L", "LX", "LXX", "LXXX", "XC"];
+const ROMAN_ONES = ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
+
+/** A plain seat number (1 to 99) as a Roman numeral, or null. */
+function romanNumeral(seat: string): string | null {
+  const value = /^\d{1,2}$/.test(seat) ? Number(seat) : 0;
+  return value === 0 ? null : `${ROMAN_TENS[Math.floor(value / 10)]}${ROMAN_ONES[value % 10]}`;
+}
+
 /** The seat a ballot title names, or null. "District 1" is not "District 10"
- * or "District 1A"; a leading zero ("District 01") is the same seat. The
- * lookbehind keeps a school district's own number ("Independent School
- * District No. 11 Board Member") from reading as a seat, as subDistrictSeat
- * does. A seat with a word for a name also reads in front of the designator
+ * or "District 1A"; a leading zero ("District 01") is the same seat, and so
+ * is a Roman numeral ("Ward III" is seat 3). The lookbehind keeps a school
+ * district's own number ("Independent School District No. 11 Board Member")
+ * from reading as a seat, as subDistrictSeat does. A seat with a word for a name also reads in front of the designator
  * ("Northeast Ward"); a single letter does not ("a district"). In a name a
  * space and a hyphen are the same, so "North-East" is never "North". */
 export function seatPattern(seat: string): RegExp {
@@ -341,8 +350,10 @@ export function seatPattern(seat: string): RegExp {
     return new RegExp(seat.length > 1 ? `${after}|${before}` : after, "i");
   }
   const escaped = seat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const roman = romanNumeral(seat);
+  const label = roman === null ? `0*${escaped}` : `(?:0*${escaped}|${roman})`;
   return new RegExp(
-    String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*0*${escaped}\b`,
+    String.raw`(?<!school\s+(?:administrative\s+)?)\b(?:district|dist\.?|ward|trustee\s+area|subdistrict|sub-district|precinct|area|zone)\s*(?:no\.?\s*)?#?\s*${label}\b`,
     "i"
   );
 }

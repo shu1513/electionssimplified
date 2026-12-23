@@ -177,6 +177,9 @@ County, FL elects commission districts 5 to 7 countywide). List those in
 `jurisdiction_wide_seats`, with `office` set: their elections stay on the
 jurisdiction row, and the dry run prints them as `jurisdictionWideTitles`.
 
+A plain seat number also matches a Roman numeral in a ballot title, so seat
+`3` takes "Ward III" and the payload keeps its numbers.
+
 ## Open questions
 
 - One generic state-board type, or one type per body (BOE, NH Executive
