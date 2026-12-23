@@ -3322,6 +3322,7 @@ INSERT INTO curated_office_core_areas (scope, canonical_name, slugs) VALUES
     ('county', 'County Attorney (Civil Cases)', ARRAY['civil_rights', 'corporate_accountability', 'environment_and_public_health', 'government_efficiency']::text[]),
     ('county', 'Election Commissioner', ARRAY['anti_corruption', 'data_privacy', 'election_integrity', 'government_efficiency']::text[]),
     ('county', 'Jury Commissioner', ARRAY['civil_rights', 'criminal_justice_and_civil_liberties', 'data_privacy', 'government_efficiency']::text[]),
+    ('county', 'Port Commissioner', ARRAY['environment_and_public_health', 'government_efficiency', 'government_spending_reduction', 'public_infrastructure']::text[]),
     ('place', 'Tax Collector', ARRAY['anti_corruption', 'government_efficiency', 'government_spending_reduction', 'housing_affordability']::text[]),
     ('county', 'County Clerk', ARRAY['anti_corruption', 'data_privacy', 'election_integrity', 'government_efficiency']::text[]),
     -- Combined office (e.g. Colorado): union of the County Clerk and County
@@ -3470,6 +3471,10 @@ INSERT INTO curated_office_core_areas (scope, canonical_name, slugs) VALUES
     -- development, streets, policing and liquor licensing, city services.
     ('local_special', 'Advisory Neighborhood Commissioner', ARRAY['government_efficiency', 'housing_affordability', 'public_infrastructure', 'public_safety_and_crime_control']::text[]),
     ('local_special', 'Transit District Director', ARRAY['environment_and_public_health', 'government_efficiency', 'government_spending_reduction', 'public_infrastructure']::text[]),
+    ('local_special', 'Police Commissioner', ARRAY['civil_rights', 'criminal_justice_and_civil_liberties', 'government_efficiency', 'public_safety_and_crime_control']::text[]),
+    ('local_special', 'Metro Councilor', ARRAY['environment_and_public_health', 'government_efficiency', 'government_spending_reduction', 'housing_affordability', 'public_infrastructure', 'social_programs_and_welfare']::text[]),
+    ('local_special', 'Metro Council President', ARRAY['environment_and_public_health', 'government_efficiency', 'government_spending_reduction', 'housing_affordability', 'public_infrastructure', 'social_programs_and_welfare']::text[]),
+    ('local_special', 'Metro Auditor', ARRAY['anti_corruption', 'corporate_accountability', 'government_efficiency', 'government_spending_reduction']::text[]),
     ('local_special', 'Highway District Commissioner', ARRAY['government_efficiency', 'government_spending_reduction', 'public_infrastructure']::text[]),
     -- A water district board sets rates (cost_of_living_reduction), builds dams,
     -- pipelines and flood works (public_infrastructure), and manages

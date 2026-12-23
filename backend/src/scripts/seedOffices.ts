@@ -470,6 +470,56 @@ const SEED_OFFICES: SeedOffice[] = [
     ].join("\n"),
   },
   {
+    // King County, Washington: the Port of Seattle (migration 403).
+    scope: "county",
+    canonicalName: "Port Commissioner",
+    summary: [
+      "Setting policy for the public port, which can include a seaport and an airport",
+      "Approving the port's budget and property tax",
+      "Hiring and overseeing the port's executive director",
+    ].join("\n"),
+  },
+  {
+    // Detroit's elected police commissioners (migration 403).
+    scope: "local_special",
+    canonicalName: "Police Commissioner",
+    summary: [
+      "Setting policies and rules for the police department",
+      "Overseeing how complaints about police are investigated",
+      "Making final decisions on police discipline",
+    ].join("\n"),
+  },
+  {
+    // Metro, the elected regional government of the Portland, Oregon area
+    // (migration 403). Its president and auditor follow. Reached by a rule in
+    // officeMatcher.ts, not by an alias.
+    scope: "local_special",
+    canonicalName: "Metro Councilor",
+    summary: [
+      "Deciding where the Portland area can grow",
+      "Setting policy for the region's garbage and recycling, parks, and zoo",
+      "Approving the regional government's budget",
+    ].join("\n"),
+  },
+  {
+    scope: "local_special",
+    canonicalName: "Metro Council President",
+    summary: [
+      "Running Metro Council meetings and setting the council's agenda",
+      "Appointing members of regional committees and boards",
+      "Choosing the regional government's top manager, with the council's approval",
+    ].join("\n"),
+  },
+  {
+    scope: "local_special",
+    canonicalName: "Metro Auditor",
+    summary: [
+      "Checking how well the regional government's programs work",
+      "Overseeing the yearly review of the regional government's finances",
+      "Reporting to the public on problems found",
+    ].join("\n"),
+  },
+  {
     // Pennsylvania boroughs elect their own collector (migration 401).
     scope: "place",
     canonicalName: "Tax Collector",
@@ -1992,6 +2042,21 @@ const SEED_OFFICE_ALIASES: SeedOfficeAlias[] = [
     scope: "county",
     officeCanonicalName: "Jury Commissioner",
     aliasText: "Jury Commissioner",
+  },
+  {
+    scope: "county",
+    officeCanonicalName: "Port Commissioner",
+    aliasText: "Port Commissioner",
+  },
+  {
+    scope: "county",
+    officeCanonicalName: "Port Commissioner",
+    aliasText: "Port of Seattle Commissioner",
+  },
+  {
+    scope: "local_special",
+    officeCanonicalName: "Police Commissioner",
+    aliasText: "Police Commissioner",
   },
   {
     scope: "place",
