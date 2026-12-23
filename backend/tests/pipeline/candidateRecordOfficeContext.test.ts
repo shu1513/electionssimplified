@@ -2,8 +2,66 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   loadCandidateElectionOfficeContext,
+  loadCandidateOfficeholderTermOfficeContext,
   loadCandidatePresidentialCycleOfficeContext,
 } from "../../src/pipeline/candidates/candidateRecordOfficeContext.js";
+
+describe("loadCandidateOfficeholderTermOfficeContext", () => {
+  const row = {
+    candidateId: "cand-1",
+    candidateDisplayName: "Jane Doe",
+    currentOffice: "Sheriff of Example County",
+    hasHeldPublicOffice: true,
+    officeId: "office-sheriff",
+    officeName: "Sheriff",
+    districtName: "Example County",
+    districtType: "county",
+    state: "TX",
+    termEnd: "2028-12-31",
+    sourceUrl: "https://example.gov/sheriff",
+  };
+
+  it("takes the office and district from the candidate's own term", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [row] });
+
+    const result = await loadCandidateOfficeholderTermOfficeContext({ query }, "cand-1", "term-1");
+
+    expect(result).toMatchObject({
+      candidateId: "cand-1",
+      officeId: "office-sheriff",
+      officialBallotTitle: "Sheriff",
+      districtName: "Example County",
+      electionId: "",
+      termEndYear: "2028",
+      discoveryContestFamily: "non_judicial_office",
+    });
+    expect(query.mock.calls[0]?.[1]).toEqual(["cand-1", "term-1"]);
+  });
+
+  it("accepts only the candidate's own verified, unexpired, non-vacant term", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      loadCandidateOfficeholderTermOfficeContext({ query }, "cand-1", "term-1")
+    ).resolves.toBeNull();
+
+    const sql = query.mock.calls[0]?.[0] as string;
+    expect(sql).toContain("t.candidate_id = $1");
+    expect(sql).toContain("NOT t.is_vacancy");
+    expect(sql).toContain("t.verified_at IS NOT NULL");
+    expect(sql).toContain("t.term_end > now()");
+    expect(sql).toContain("c.deleted_at IS NULL");
+    expect(sql).toContain("c.merged_into_candidate_id IS NULL");
+  });
+
+  it("routes a judge's term as judicial", async () => {
+    const query = vi.fn().mockResolvedValueOnce({ rows: [{ ...row, officeName: "County Level Judge" }] });
+
+    const result = await loadCandidateOfficeholderTermOfficeContext({ query }, "cand-1", "term-1");
+
+    expect(result?.discoveryContestFamily).toBe("judicial_office");
+  });
+});
 
 describe("loadCandidateElectionOfficeContext", () => {
   it("returns context for linked candidate-election pair with office_id", async () => {

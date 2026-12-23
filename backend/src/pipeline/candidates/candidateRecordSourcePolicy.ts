@@ -608,6 +608,76 @@ export const LISTED_SOURCE_DOMAIN_ADDITIONS: Readonly<
       "https://web.archive.org/web/20201101061528/https://delmarvapublicmedia.org/",
     ],
   },
+  "kpbs.org": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "KPBS is San Diego's public radio and television broadcaster, owned by San Diego State University, on air since 1967, with named reporters and editors on its staff page; the site has been live since 1996. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/KPBS_(TV)",
+      "https://web.archive.org/web/19961108213445/http://kpbs.org:80/",
+    ],
+  },
+  "nhpr.org": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "New Hampshire Public Radio is the state's NPR member network, on air since 1981, with named reporters and editors on its newsroom page; the site has been live since 1996. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/New_Hampshire_Public_Radio",
+      "https://web.archive.org/web/19961112103400/http://www.nhpr.org:80/",
+    ],
+  },
+  "wwaytv3.com": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "WWAY is the ABC and CBS affiliate in Wilmington, North Carolina, with a named news director, managing editor and reporters on its news team page; the site has been live since 1999. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/WWAY",
+      "https://web.archive.org/web/19990117003952/http://www.wwaytv3.com:80/",
+    ],
+  },
+  "readfrontier.org": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "The Frontier is a nonprofit investigative newsroom in Tulsa, Oklahoma, founded by Robert Lorton III and Ziva Branstetter, with a published ethics policy, a corrections page and named reporters; the site has been live since 2017. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/The_Frontier_(website)",
+      "https://web.archive.org/web/20170118182028/http://www.readfrontier.org/",
+    ],
+  },
+  "opb.org": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "Oregon Public Broadcasting is the main public radio and television network for Oregon and southern Washington, with named reporters and editors on bylines and author pages; the site has been live since 1996. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/Oregon_Public_Broadcasting",
+      "https://web.archive.org/web/19961113025119/http://www.opb.org:80/",
+    ],
+  },
+  "raincrossgazette.com": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "The Raincross Gazette is an online newsroom in Riverside, California, with a named publisher, managing editor and reporter and published editorial standards; the site has been live since 2020. Independent coverage is thinner than for the other additions: a Riverside civic club's page on its publisher. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://www.riversideeastrotary.org/2025/08/27/justin-pardee-raincross-gazette/",
+      "https://web.archive.org/web/20201216005133/http://raincrossgazette.com/",
+    ],
+  },
+  "voiceofoc.org": {
+    addedOn: "2026-12-23",
+    listingPath: "owner_directed",
+    rationale:
+      "Voice of OC is a nonprofit newsroom in Santa Ana covering Orange County, California, founded in 2009, with a named publisher and editors, a staff page and a corrections page; the site has been live since 2009. Listed via the OWNER-DIRECTED path: the repo owner approved this outlet by name on 2026-12-23.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/Voice_of_OC",
+      "https://web.archive.org/web/20090923020730/http://www.voiceofoc.org:80/",
+    ],
+  },
 };
 
 // Exported ONLY so the policy test can pin this list to exactly

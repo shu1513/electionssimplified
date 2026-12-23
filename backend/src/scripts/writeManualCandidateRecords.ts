@@ -15,7 +15,10 @@ import {
   validateCandidateRecordAreaLabels,
   type CandidateRecordAreaLabelInput,
 } from "../pipeline/candidates/candidateRecordAreaTagging.js";
-import { loadCandidateElectionOfficeContext } from "../pipeline/candidates/candidateRecordOfficeContext.js";
+import {
+  loadCandidateElectionOfficeContext,
+  loadCandidateOfficeholderTermOfficeContext,
+} from "../pipeline/candidates/candidateRecordOfficeContext.js";
 import { listPlainLanguageWarnings } from "../pipeline/candidates/candidateRecordPlainLanguageLint.js";
 import { markCandidateRecordsSearchCompleted } from "../pipeline/candidates/candidateRecordsSearchClaim.js";
 import { isNonStanceResearchAreaSlug } from "../pipeline/candidates/candidateRecordResearchAreaPolicy.js";
@@ -47,6 +50,7 @@ import {
   sweepEvidenceMissingError,
   sweepEvidenceRequired,
   writeMergedSweepConfirmation,
+  type SweepContextType,
   type SweepEvidenceEntry,
   type SweepRoute,
 } from "./candidateRecordSweepEvidence.js";
@@ -57,7 +61,7 @@ import { readPositiveIntegerEnv } from "../config/envReaders.js";
 function usage(): string {
   return [
     "Usage:",
-    "  npm run manual:candidate-records:write -- --candidate-id uuid --election-id uuid --records-file records.json --labels-file labels.json [--since-date YYYY-MM-DD] [--partial-batch] [--strict-quality-gate] [--confirmed-gap id] [--evidence-file evidence.json] [--repair-report-file file] [--dry-run]",
+    "  npm run manual:candidate-records:write -- --candidate-id uuid (--election-id uuid | --officeholder-term-id uuid) --records-file records.json --labels-file labels.json [--since-date YYYY-MM-DD] [--partial-batch] [--strict-quality-gate] [--confirmed-gap id] [--evidence-file evidence.json] [--repair-report-file file] [--dry-run]",
     "",
     "records.json must match CandidateRecordDiscoveryPayload. labels.json must match CandidateRecordAreaLabelPayload.",
     'A zero-record payload, an all-neutral (general/integrity_and_ethics-only) label set, --confirmed-gap candidate_records.no_records_found, or --confirmed-gap candidate_records.only_general_labels asserts a FINISHED discovery sweep — in any mode, strict or not — and requires --evidence-file with the per-question evidence table: {"entries": [{"question": "...", "finding": "...", "question_id": "..."}, ...]}.',
@@ -67,6 +71,7 @@ function usage(): string {
     "",
     "One row per bill or action: the writer refuses a payload row that repeats another row or a stored row after bill numbers, dates and years are stripped (a re-filed bill, a later reading of the same amendment, a yearly repeat). Fold the sessions/stages into one description instead; --allow-repeats overrides for rows a human confirmed are distinct actions.",
     "",
+    "--officeholder-term-id is for an officeholder with no linked election. The term must be the candidate's own verified, current or incoming officeholder_terms row; its office supplies the label allowlist. Every other check is the same.",
     "--partial-batch writes a nonfinal batch of a full sweep without advancing the search timestamps or saving a completion claim. Use strict validation and the full evidence ledger, then omit this flag on the final batch.",
     "--since-date runs a DELTA (windowed) refresh: it must be on/before the candidate's last_records_researched_through checkpoint (later would skip dates forever), and every record must have event_date >= since-date (out-of-window rows are an error, not a silent drop — remove them and their labels so indices stay aligned). Delta mode makes no full-history claims: the no_records_found / only_general_labels quality gaps are skipped and ALL --confirmed-gap flags are disallowed. A zero-record delta write still requires --evidence-file with the WINDOW-scoped per-question evidence table.",
   ].join("\n");
@@ -410,7 +415,7 @@ export type DeltaZeroRecordConfirmationDecision =
   | { action: "refresh"; contextType: SweepConfirmationContextType; contextId: string }
   | { action: "error"; reason: string };
 
-type SweepConfirmationContextType = "election" | "presidential_cycle";
+type SweepConfirmationContextType = SweepContextType;
 
 export type PriorSweepConfirmation = {
   contextType: SweepConfirmationContextType;
@@ -491,7 +496,8 @@ async function writeRecordsRepairReport(input: {
   reportFile: string | null;
   manualKey: string;
   candidateId: string;
-  electionId: string;
+  electionId: string | null;
+  officeholderTermId: string | null;
   recordsFile: string;
   labelsFile: string;
   candidateDisplayName?: string | null;
@@ -505,6 +511,7 @@ async function writeRecordsRepairReport(input: {
       target: {
         candidateId: input.candidateId,
         electionId: input.electionId,
+        ...(input.officeholderTermId ? { officeholderTermId: input.officeholderTermId } : {}),
         recordsFile: input.recordsFile,
         labelsFile: input.labelsFile,
         candidateDisplayName: input.candidateDisplayName ?? null,
@@ -557,12 +564,34 @@ export function validatePartialBatchOptions(input: {
   }
 }
 
+/**
+ * The one research context a write runs under. Exactly one of the two flags:
+ * an election the candidate is linked to, or the candidate's own officeholder
+ * term when no election is on file.
+ */
+export function resolveRecordContext(input: {
+  electionId: string | null;
+  officeholderTermId: string | null;
+}): { contextType: "election" | "officeholder_term"; contextId: string } {
+  if (input.electionId && input.officeholderTermId) {
+    throw new Error("Pass either --election-id or --officeholder-term-id, not both.");
+  }
+  if (input.electionId) {
+    return { contextType: "election", contextId: input.electionId };
+  }
+  if (input.officeholderTermId) {
+    return { contextType: "officeholder_term", contextId: input.officeholderTermId };
+  }
+  throw new Error(`Missing required flag: --election-id or --officeholder-term-id.\n${usage()}`);
+}
+
 async function main(): Promise<void> {
-  assertKnownCliFlags("manual:candidate-records:write", process.argv.slice(2), [{ name: "--candidate-id", value: "space" }, { name: "--election-id", value: "space" }, { name: "--records-file", value: "space" }, { name: "--labels-file", value: "space" }, { name: "--since-date", value: "space" }, { name: "--repair-report-file", value: "space" }, { name: "--confirmed-gap", value: "space" }, { name: "--evidence-file", value: "space" }, { name: "--strict-quality-gate", value: "none" }, { name: "--partial-batch", value: "none" }, { name: "--allow-repeats", value: "none" }, { name: "--dry-run", value: "none" }]);
+  assertKnownCliFlags("manual:candidate-records:write", process.argv.slice(2), [{ name: "--candidate-id", value: "space" }, { name: "--election-id", value: "space" }, { name: "--officeholder-term-id", value: "space" }, { name: "--records-file", value: "space" }, { name: "--labels-file", value: "space" }, { name: "--since-date", value: "space" }, { name: "--repair-report-file", value: "space" }, { name: "--confirmed-gap", value: "space" }, { name: "--evidence-file", value: "space" }, { name: "--strict-quality-gate", value: "none" }, { name: "--partial-batch", value: "none" }, { name: "--allow-repeats", value: "none" }, { name: "--dry-run", value: "none" }]);
   loadProjectEnv();
 
   const candidateId = readFlag("--candidate-id");
   const electionId = readFlag("--election-id");
+  const officeholderTermId = readFlag("--officeholder-term-id");
   const recordsFile = readFlag("--records-file");
   const labelsFile = readFlag("--labels-file");
   const repairReportFile = readFlag("--repair-report-file");
@@ -575,9 +604,10 @@ async function main(): Promise<void> {
   const sinceDate = rawSinceDate
     ? parseSinceDate(rawSinceDate, usLatestLocalDateIso())
     : null;
-  if (!candidateId || !electionId || !recordsFile || !labelsFile) {
+  if (!candidateId || !recordsFile || !labelsFile) {
     throw new Error(`Missing required flag.\n${usage()}`);
   }
+  const recordContext = resolveRecordContext({ electionId, officeholderTermId });
   if (partialBatch) {
     validatePartialBatchOptions({
       strict: strictQualityGate,
@@ -601,7 +631,7 @@ async function main(): Promise<void> {
         : `--confirmed-gap has no effect in a delta (--since-date) write and is not allowed: ${flags.join(", ")}. Delta mode skips the full-sweep quality gate; repair dropped rows in the payload files instead.`
     );
   }
-  const manualKey = `manual:candidate-records:${electionId}:${candidateId}`;
+  const manualKey = `manual:candidate-records:${recordContext.contextId}:${candidateId}`;
 
   // Short-lived lookup on purpose: validation runs before the main pool and
   // office-context load, and the candidate-owned-site policy check (307
@@ -652,6 +682,7 @@ async function main(): Promise<void> {
       manualKey,
       candidateId,
       electionId,
+      officeholderTermId,
       recordsFile,
       labelsFile,
       candidateDisplayName: null,
@@ -722,6 +753,7 @@ async function main(): Promise<void> {
       manualKey,
       candidateId,
       electionId,
+      officeholderTermId,
       recordsFile,
       labelsFile,
       candidateDisplayName: null,
@@ -770,6 +802,7 @@ async function main(): Promise<void> {
       manualKey,
       candidateId,
       electionId,
+      officeholderTermId,
       recordsFile,
       labelsFile,
       candidateDisplayName: null,
@@ -809,9 +842,16 @@ async function main(): Promise<void> {
   const pool = new Pool({ connectionString: databaseUrl });
 
   try {
-    const context = await loadCandidateElectionOfficeContext(pool, candidateId, electionId);
+    const context =
+      recordContext.contextType === "officeholder_term"
+        ? await loadCandidateOfficeholderTermOfficeContext(pool, candidateId, recordContext.contextId)
+        : await loadCandidateElectionOfficeContext(pool, candidateId, recordContext.contextId);
     if (!context) {
-      throw new Error(`Candidate/election link not found for candidate_id=${candidateId} election_id=${electionId}`);
+      throw new Error(
+        recordContext.contextType === "officeholder_term"
+          ? `No verified current or incoming officeholder term for candidate_id=${candidateId} officeholder_term_id=${recordContext.contextId}`
+          : `Candidate/election link not found for candidate_id=${candidateId} election_id=${recordContext.contextId}`
+      );
     }
     if (!context.officeId) {
       throw new Error(`Election has no office_id for candidate-record labeling; election_id=${electionId}`);
@@ -876,6 +916,7 @@ async function main(): Promise<void> {
         manualKey,
         candidateId,
         electionId,
+        officeholderTermId,
         recordsFile,
         labelsFile,
         candidateDisplayName: null,
@@ -910,6 +951,7 @@ async function main(): Promise<void> {
         manualKey,
         candidateId,
         electionId,
+        officeholderTermId,
         recordsFile,
         labelsFile,
         candidateDisplayName: context.candidateDisplayName,
@@ -1029,6 +1071,7 @@ async function main(): Promise<void> {
         manualKey,
         candidateId,
         electionId,
+        officeholderTermId,
         recordsFile,
         labelsFile,
         candidateDisplayName: context.candidateDisplayName,
@@ -1054,6 +1097,7 @@ async function main(): Promise<void> {
             manualKey,
             candidateId,
             electionId,
+            officeholderTermId,
             candidateDisplayName: context.candidateDisplayName,
             sinceDate,
             ...(partialBatch ? { partialBatch: true, wouldCompleteRecordsSearch: false } : {}),
@@ -1147,6 +1191,7 @@ async function main(): Promise<void> {
           manualKey,
           candidateId,
           electionId,
+          officeholderTermId,
           recordsFile,
           labelsFile,
           candidateDisplayName: context.candidateDisplayName,
@@ -1225,7 +1270,7 @@ async function main(): Promise<void> {
         );
         const decision = decideDeltaZeroRecordConfirmation({
           existingRecordCount: Number(existingRecords.rows[0]?.record_count ?? "0"),
-          currentContext: { contextType: "election", contextId: electionId },
+          currentContext: recordContext,
           priorConfirmations: priorConfirmations.rows.map((row) => ({
             contextType: row.context_type,
             contextId: row.context_id,
@@ -1254,8 +1299,8 @@ async function main(): Promise<void> {
             qualityGapIds: qualityGaps.map((gap) => gap.id),
           }),
           entries: sweepEvidenceEntries,
-          contextType: "election",
-          contextId: electionId,
+          contextType: recordContext.contextType,
+          contextId: recordContext.contextId,
         });
       } else if (!partialBatch) {
         // This write found real stance-labeled records without carrying a
@@ -1271,6 +1316,7 @@ async function main(): Promise<void> {
             manualKey,
             candidateId,
             electionId,
+            officeholderTermId,
             sinceDate,
             ...(partialBatch ? { partialBatch: true } : {}),
             inserted: upsert.inserted,

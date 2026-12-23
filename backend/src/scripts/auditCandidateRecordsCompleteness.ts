@@ -3,10 +3,12 @@ import { Pool } from "pg";
 
 import { loadProjectEnv } from "../config/env.js";
 
+import { isJudicialOfficeCanonicalName } from "../pipeline/elections/officeMatcher.js";
 import { assertKnownCliFlags } from "./manualCliFlags.js";
 import {
   isUnsearchedFinding,
   listMissingSweepRouteQuestionIds,
+  type SweepContextType,
   type SweepRoute,
 } from "./candidateRecordSweepEvidence.js";
 import {
@@ -160,12 +162,14 @@ export type SweepConfirmationDetectorRow = {
   has_held_public_office: boolean | null;
   confirmed_at: string;
   evidence: unknown;
-  context_type: "election" | "presidential_cycle";
+  context_type: SweepContextType;
   context_id: string;
   /** elections.discovery_contest_family of the confirmation's own contest (election contexts only). */
   discovery_contest_family: string | null;
   /** False when an election-context confirmation's election row no longer exists. */
   context_election_found: boolean;
+  /** offices.canonical_name of the confirmation's own officeholder term (term contexts only; null when the term row is gone). */
+  context_office_name?: string | null;
 };
 
 type EvidenceEntryForAudit = {
@@ -253,7 +257,7 @@ export function listSharedFindingTexts(
 export type UnsearchedFindingGap = {
   candidateId: string;
   displayName: string;
-  contextType: "election" | "presidential_cycle";
+  contextType: SweepContextType;
   contextId: string;
   confirmedAt: string;
   /** question_id (or null for untagged entries) of every entry whose finding says the question was not searched. */
@@ -292,7 +296,7 @@ export function listUnsearchedFindingGaps(
 export type RouteCoverageGap = {
   candidateId: string;
   displayName: string;
-  contextType: "election" | "presidential_cycle";
+  contextType: SweepContextType;
   contextId: string;
   confirmedAt: string;
   taggedQuestionIds: string[];
@@ -304,7 +308,8 @@ export type RouteCoverageGap = {
  * stored contest context first (the same routing the writers enforce):
  * a judicial election context requires the judicial route, any other found
  * election context and every presidential context excludes it (presidential
- * contests are never judicial), and only a vanished election row falls back
+ * contests are never judicial). An officeholder-term context is routed by its
+ * office the same way. Only a vanished election or term row falls back
  * to permitting judicial. Within the non-judicial routes, the stored
  * has_held_public_office picks officeholder vs never_held_office; NULL
  * allows either.
@@ -312,14 +317,19 @@ export type RouteCoverageGap = {
 export function allowedSweepRoutesForConfirmation(
   row: Pick<
     SweepConfirmationDetectorRow,
-    "context_type" | "discovery_contest_family" | "context_election_found" | "has_held_public_office"
+    "context_type" | "discovery_contest_family" | "context_election_found" | "context_office_name" | "has_held_public_office"
   >
 ): SweepRoute[] {
   if (row.context_type === "election" && row.discovery_contest_family === "judicial_office") {
     return ["judicial"];
   }
+  const termOfficeName = row.context_type === "officeholder_term" ? row.context_office_name ?? null : null;
+  if (termOfficeName !== null && isJudicialOfficeCanonicalName(termOfficeName)) {
+    return ["judicial"];
+  }
   const contextKnown =
     row.context_type === "presidential_cycle" ||
+    termOfficeName !== null ||
     (row.context_type === "election" && row.context_election_found);
   const nonJudicial: SweepRoute[] =
     row.has_held_public_office === true
@@ -474,11 +484,16 @@ ${targetSql}
           sc.context_type,
           sc.context_id::text AS context_id,
           ctx.discovery_contest_family,
+          ctx_office.canonical_name AS context_office_name,
           (sc.context_type <> 'election' OR ctx.id IS NOT NULL) AS context_election_found
         FROM public.candidate_record_sweep_confirmations sc
         JOIN public.candidates c ON c.id = sc.candidate_id
         LEFT JOIN public.elections ctx
           ON sc.context_type = 'election' AND ctx.id = sc.context_id
+        LEFT JOIN public.officeholder_terms ctx_term
+          ON sc.context_type = 'officeholder_term' AND ctx_term.id = sc.context_id
+        LEFT JOIN public.offices ctx_office
+          ON ctx_office.id = ctx_term.office_id
         WHERE c.deleted_at IS NULL
           AND c.merged_into_candidate_id IS NULL
 ${targetSql}

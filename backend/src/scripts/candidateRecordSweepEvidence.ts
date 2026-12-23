@@ -65,6 +65,9 @@ export function isUnsearchedFinding(finding: string): boolean {
   return UNSEARCHED_FINDING_PATTERN.test(finding);
 }
 
+/** The research context a confirmation was gathered under (chk_candidate_record_sweep_confirmations_context_type). */
+export type SweepContextType = "election" | "presidential_cycle" | "officeholder_term";
+
 export const SWEEP_COMPLETENESS_GAP_IDS: ReadonlySet<string> = new Set([
   "candidate_records.no_records_found",
   "candidate_records.only_general_labels",
@@ -540,7 +543,7 @@ export async function upsertSweepConfirmation(
     candidateId: string;
     confirmedGapIds: readonly string[];
     entries: readonly SweepEvidenceEntry[];
-    contextType: "election" | "presidential_cycle";
+    contextType: SweepContextType;
     contextId: string;
   }
 ): Promise<void> {
@@ -749,7 +752,7 @@ export async function writeMergedSweepConfirmation(
     candidateId: string;
     assertedGapIds: readonly string[];
     entries: readonly SweepEvidenceEntry[];
-    contextType: "election" | "presidential_cycle";
+    contextType: SweepContextType;
     contextId: string;
   }
 ): Promise<{
@@ -810,7 +813,7 @@ export async function refreshSweepConfirmationTimestamp(
   client: Pick<PoolClient, "query">,
   input: {
     candidateId: string;
-    contextType: "election" | "presidential_cycle";
+    contextType: SweepContextType;
     contextId: string;
   }
 ): Promise<void> {
@@ -869,7 +872,7 @@ export async function deleteSweepConfirmation(
   client: Pick<PoolClient, "query">,
   input: {
     candidateId: string;
-    contextType: "election" | "presidential_cycle";
+    contextType: SweepContextType;
     contextId: string;
   }
 ): Promise<void> {

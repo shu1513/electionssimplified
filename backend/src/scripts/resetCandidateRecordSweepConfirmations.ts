@@ -62,6 +62,7 @@ import { Pool } from "pg";
 import { loadProjectEnv } from "../config/env.js";
 import { DEFAULT_LEASE_HOURS } from "../pipeline/candidates/candidateRecordsSearchClaim.js";
 import { listRouteCoverageGaps } from "./auditCandidateRecordsCompleteness.js";
+import type { SweepContextType } from "./candidateRecordSweepEvidence.js";
 import { assertIsoDate } from "./correctManualElectionDate.js";
 import { assertKnownCliFlags } from "./manualCliFlags.js";
 import { requireLocalDatabaseTarget } from "./localDatabaseGuard.js";
@@ -182,7 +183,7 @@ export function matchesResetCohort(evidence: unknown, cohort: SweepResetCohort):
 
 export type SweepConfirmationCohortRow = {
   candidate_id: string;
-  context_type: "election" | "presidential_cycle";
+  context_type: SweepContextType;
   context_id: string;
   display_name: string;
   confirmed_at: string;
@@ -202,6 +203,8 @@ export type SweepConfirmationCohortRow = {
   discovery_contest_family: string | null;
   /** False when an election-context ledger's election row no longer exists. */
   context_election_found: boolean;
+  /** offices.canonical_name of the confirmation's own officeholder term (term contexts only; null when the term row is gone). */
+  context_office_name?: string | null;
 };
 
 // route-coverage-gap: the audit's own route check (listRouteCoverageGaps)
@@ -352,11 +355,16 @@ export async function runSweepConfirmationReset(
           ) AS has_covering_no_records_claim,
           c.has_held_public_office,
           ctx.discovery_contest_family,
+          ctx_office.canonical_name AS context_office_name,
           (sc.context_type <> 'election' OR ctx.id IS NOT NULL) AS context_election_found
         FROM public.candidate_record_sweep_confirmations sc
         JOIN public.candidates c ON c.id = sc.candidate_id
         LEFT JOIN public.elections ctx
           ON sc.context_type = 'election' AND ctx.id = sc.context_id
+        LEFT JOIN public.officeholder_terms ctx_term
+          ON sc.context_type = 'officeholder_term' AND ctx_term.id = sc.context_id
+        LEFT JOIN public.offices ctx_office
+          ON ctx_office.id = ctx_term.office_id
         WHERE sc.confirmed_at >= $1::date
           AND sc.confirmed_at < $2::date + 1
           AND (
