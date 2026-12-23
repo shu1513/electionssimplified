@@ -60,6 +60,7 @@ const PLACE_LEVEL_JUDGE_CANONICAL_NAME = "Place Level Judge";
 const CLERK_OF_COURT_CANONICAL_NAME = "Clerk of Court";
 const COUNTY_CLERK_CANONICAL_NAME = "County Clerk";
 const CIVIL_COUNTY_ATTORNEY_CANONICAL_NAME = "County Attorney (Civil Cases)";
+const OREGON_METRO_CANONICAL_NAMES = new Set(["Metro Councilor", "Metro Council President", "Metro Auditor"]);
 const JUSTICE_OF_THE_PEACE_CANONICAL_NAME = "Justice of the Peace";
 const COUNTY_COMMISSIONER_CANONICAL_NAME = "County Commissioner";
 const MAGISTRATE_CANONICAL_NAME = "Magistrate";
@@ -1107,6 +1108,29 @@ function isHarrisCountyAttorneyTitle(input: {
   );
 }
 
+// Metro is the elected regional government of the Portland, Oregon area. Its
+// offices are reached only by this rule: by shared words they would take or tie
+// every "Council Member District N" on a council-district row (101 titles on
+// file), and Louisville also calls its city council "Metro Council", so neither
+// a seeded nor a learned alias is safe.
+function oregonMetroOfficeName(input: {
+  scope: ElectionDistrictType;
+  state: string;
+  officialBallotTitle: string;
+}): string | null {
+  const title = input.officialBallotTitle;
+  if (input.scope !== "local_special" || !/^(?:or|oregon)$/i.test(input.state.trim()) || !/\bmetro\b/i.test(title)) {
+    return null;
+  }
+  if (/\bauditor\b/i.test(title)) {
+    return "Metro Auditor";
+  }
+  if (/\bpresident\b/i.test(title)) {
+    return "Metro Council President";
+  }
+  return /\bcouncil(?:or|\s*member)?\b/i.test(title) ? "Metro Councilor" : null;
+}
+
 function isKentuckyState(state: string): boolean {
   const normalized = state.trim().toLowerCase();
   return normalized === "ky" || normalized === "kentucky";
@@ -1551,6 +1575,21 @@ export class OfficeMatcher {
       }
     }
 
+    const metroOfficeName = oregonMetroOfficeName(input);
+    if (metroOfficeName) {
+      const office = findSingleScopeOffice(await this.loadOffices(input.scope), metroOfficeName);
+      if (office) {
+        return {
+          officeId: office.id,
+          method: "deterministic_fallback",
+          confidence: 1,
+          normalizedAlias,
+          aliasMemoryKey: titleMatcherKey,
+          shouldPersistAlias: false,
+        };
+      }
+    }
+
     // Colorado elects its University of Colorado regents and State Board of
     // Education members by congressional district, on the us_house row's
     // ballot ("Regent of the University of Colorado - Congressional District
@@ -1885,6 +1924,7 @@ export class OfficeMatcher {
     const scoreableOffices = offices.filter(
       (office) =>
         office.canonicalName !== CIVIL_COUNTY_ATTORNEY_CANONICAL_NAME &&
+        !OREGON_METRO_CANONICAL_NAMES.has(office.canonicalName) &&
         !(
           input.discoveryContestFamily === "non_judicial_office" &&
           isJudicialOfficeCanonicalName(office.canonicalName)
