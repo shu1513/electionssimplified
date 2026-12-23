@@ -56,6 +56,9 @@ export type FindOrCreateCandidateFromProfileInput = {
   // prevents duplicate candidates when a re-written profile changes the row's
   // only hard identifier (e.g. swapping a placeholder campaign URL).
   matchByLinkedElectionId?: string;
+  // The manual wrapper verifies this target against a staged roster and
+  // officeholder term. This mode must never insert or use a different row.
+  requiredExistingCandidateId?: string;
   // Field names whose non-empty stored values may be REPLACED by the incoming
   // profile (deliberate correction). Everything else keeps fill-if-empty
   // semantics: never overwrite a non-empty stored value.
@@ -1206,6 +1209,14 @@ export async function findOrCreateCandidateFromProfile(
   // payload carried no website (linked-election match or insert).
   const websiteCountsAsIdentifier = assessWebsiteIdentifier(input.profile, existingCandidates).usable;
 
+  const assertRequiredCandidate = (resolvedId: string) => {
+    if (input.requiredExistingCandidateId && input.requiredExistingCandidateId !== resolvedId) {
+      throw new AmbiguousCandidateIdentityError(
+        `Profile identity resolved to ${resolvedId}, not the required existing candidate ${input.requiredExistingCandidateId}.`
+      );
+    }
+  };
+
   if (hasAtLeastOneHardIdentifier(input.profile, { websiteCountsAsIdentifier })) {
     // Exact-name rows match on any hard identifier (unchanged). Rows that
     // only share a name part or the display name must match on a registry
@@ -1218,6 +1229,7 @@ export async function findOrCreateCandidateFromProfile(
     );
     if (matched.length === 1) {
       const matchedCandidate = matched[0]!;
+      assertRequiredCandidate(matchedCandidate.id);
       await mergeCandidateIdentifiersForExistingCandidate(
         input.client,
         matchedCandidate.id,
@@ -1245,6 +1257,7 @@ export async function findOrCreateCandidateFromProfile(
       input.profile.display_name
     );
     if (linkedCandidateId) {
+      assertRequiredCandidate(linkedCandidateId);
       await mergeCandidateIdentifiersForExistingCandidate(
         input.client,
         linkedCandidateId,
@@ -1255,6 +1268,18 @@ export async function findOrCreateCandidateFromProfile(
       );
       return { candidateId: linkedCandidateId, matchedExisting: true };
     }
+  }
+
+  if (input.requiredExistingCandidateId) {
+    await mergeCandidateIdentifiersForExistingCandidate(
+      input.client,
+      input.requiredExistingCandidateId,
+      input.profile,
+      storedParty,
+      input.overwriteProfileFields,
+      input.clearProfileFields
+    );
+    return { candidateId: input.requiredExistingCandidateId, matchedExisting: true };
   }
 
   const candidateId = await insertCandidate(

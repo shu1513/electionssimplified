@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import type { ElectionContestFamily } from "../../types/election.js";
+import { isJudicialOfficeCanonicalName } from "../elections/officeMatcher.js";
 import { getPresidentialGeneralElectionDate } from "../presidential/presidentialCycles.js";
 
 type Queryable = Pick<PoolClient, "query">;
@@ -132,6 +133,88 @@ export async function loadCandidateElectionOfficeContext(
   );
 
   return result.rows[0] ?? null;
+}
+
+type OfficeholderTermRecordContextRow = {
+  candidateId: string;
+  candidateDisplayName: string;
+  currentOffice: string | null;
+  hasHeldPublicOffice: boolean | null;
+  officeId: string;
+  officeName: string;
+  districtName: string;
+  districtType: string;
+  state: string;
+  termEnd: string;
+  sourceUrl: string;
+};
+
+// The context for an officeholder with no linked election: the office comes
+// from their own verified officeholder_terms row. Only a current or incoming
+// term counts; an ended term or a vacancy returns null. No election stands
+// behind the term, so the contest family is read from the office itself.
+export async function loadCandidateOfficeholderTermOfficeContext(
+  client: Queryable,
+  candidateId: string,
+  officeholderTermId: string
+): Promise<CandidateElectionOfficeContext | null> {
+  const result = await client.query<OfficeholderTermRecordContextRow>(
+    `
+      SELECT
+        c.id AS "candidateId",
+        COALESCE(NULLIF(trim(c.display_name), ''), trim(c.first_name || ' ' || c.last_name)) AS "candidateDisplayName",
+        c.current_office AS "currentOffice",
+        c.has_held_public_office AS "hasHeldPublicOffice",
+        o.id::text AS "officeId",
+        o.canonical_name AS "officeName",
+        d.name AS "districtName",
+        d.district_type AS "districtType",
+        d.state AS "state",
+        t.term_end::date::text AS "termEnd",
+        t.source_url AS "sourceUrl"
+      FROM public.officeholder_terms t
+      JOIN public.candidates c
+        ON c.id = t.candidate_id
+      JOIN public.offices o
+        ON o.id = t.office_id
+      JOIN public.districts d
+        ON d.id = t.district_id
+      WHERE t.id = $2
+        AND t.candidate_id = $1
+        AND NOT t.is_vacancy
+        AND t.verified_at IS NOT NULL
+        AND t.term_end > now()
+        AND c.deleted_at IS NULL
+        AND c.merged_into_candidate_id IS NULL
+      LIMIT 1
+    `,
+    [candidateId, officeholderTermId]
+  );
+
+  const row = result.rows[0];
+  if (!row) {
+    return null;
+  }
+  return {
+    candidateId: row.candidateId,
+    candidateDisplayName: row.candidateDisplayName,
+    currentOffice: row.currentOffice,
+    hasHeldPublicOffice: row.hasHeldPublicOffice,
+    electionId: "",
+    districtName: row.districtName,
+    districtType: row.districtType,
+    state: row.state,
+    electionDate: "",
+    officialBallotTitle: row.officeName,
+    electionStage: null,
+    senateClass: null,
+    termEndYear: row.termEnd.slice(0, 4),
+    officeId: row.officeId,
+    discoveryContestFamily: isJudicialOfficeCanonicalName(row.officeName)
+      ? "judicial_office"
+      : "non_judicial_office",
+    electionSources: [row.sourceUrl],
+  };
 }
 
 export async function loadCandidatePresidentialCycleOfficeContext(

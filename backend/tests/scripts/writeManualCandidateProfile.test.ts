@@ -5,7 +5,11 @@ import {
   applyRegularElectionProfileContext,
   applyConfirmedGaps,
   buildCandidateProfileQualityGaps,
+  existingOfficeholderNameMatches,
+  existingOfficeholderPartyMatches,
+  matchesExistingOfficeholderElectionStage,
   noPublicInfoNextStep,
+  supportsExistingOfficeholderElection,
 } from "../../src/scripts/writeManualCandidateProfile.js";
 
 function profile(overrides: Partial<CandidateProfilePayload> = {}): CandidateProfilePayload {
@@ -313,5 +317,118 @@ describe("applyRegularElectionProfileContext", () => {
 
     expect(result.state_filing_ids).toBeUndefined();
     expect(result.party).toBeUndefined();
+  });
+});
+
+describe("existing officeholder ballot name", () => {
+  it("accepts a middle initial omitted on the certified ballot", () => {
+    expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael Adams")).toBe(true);
+  });
+
+  it("accepts an omitted ballot middle name when both names preserve the complete stored surname", () => {
+    expect(existingOfficeholderNameMatches("Liz Murrill", '"Liz" Baker Murrill', "Murrill")).toBe(true);
+    expect(existingOfficeholderNameMatches("Liz Baker Murrill", "Liz Ann Murrill", "Murrill")).toBe(false);
+    expect(existingOfficeholderNameMatches("Liz Murrill", '"Ann" Baker Murrill', "Murrill")).toBe(false);
+    expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Peterson", "Márquez Peterson")).toBe(false);
+  });
+
+  it("preserves compound names and treats accents as formatting variants", () => {
+    expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Marquez Peterson")).toBe(true);
+    expect(existingOfficeholderNameMatches("René Márquez Peterson", "Rene Peterson")).toBe(false);
+    expect(existingOfficeholderNameMatches("Anne O’Donnell", "Anne Donnell")).toBe(false);
+  });
+
+  it("rejects differing middle initials and names", () => {
+    expect(existingOfficeholderNameMatches("Michael G. Adams", "Michael D. Adams")).toBe(false);
+    expect(existingOfficeholderNameMatches("Michael G. Adams", "Andrew G. Adams")).toBe(false);
+  });
+});
+
+describe("existing officeholder party", () => {
+  it("fills a Nonpartisan placeholder only on an explicit party replacement", () => {
+    expect(existingOfficeholderPartyMatches("Nonpartisan", "Democratic", true)).toBe(true);
+    expect(existingOfficeholderPartyMatches("Nonpartisan", "Democratic", false)).toBe(false);
+  });
+
+  it("still blocks a different stored party", () => {
+    expect(existingOfficeholderPartyMatches("Republican", "Democratic", true)).toBe(false);
+    expect(existingOfficeholderPartyMatches("Democratic", "Democratic", false)).toBe(true);
+    expect(existingOfficeholderPartyMatches("Republican", undefined, false)).toBe(true);
+  });
+});
+
+describe("existing officeholder election stage", () => {
+  const electionSource = "https://elections.example/results";
+  const runoff = { election_stage: "runoff", election_sources: [electionSource + "/"] };
+
+  it("requires a matching reviewed election source for a general-election runoff", () => {
+    expect(matchesExistingOfficeholderElectionStage(runoff, electionSource)).toBe(true);
+    expect(matchesExistingOfficeholderElectionStage(runoff, null)).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage(runoff, "https://elections.example/other")).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage({ ...runoff, election_sources: null }, electionSource)).toBe(false);
+  });
+
+  it("accepts a primary that decided the office only with a matching reviewed source", () => {
+    const primary = { election_stage: "primary", election_sources: [electionSource] };
+    expect(matchesExistingOfficeholderElectionStage(primary, null, electionSource)).toBe(true);
+    expect(matchesExistingOfficeholderElectionStage(primary, null, null)).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage(primary, null, "https://elections.example/other")).toBe(false);
+    expect(matchesExistingOfficeholderElectionStage(primary, electionSource, electionSource)).toBe(false);
+    for (const stage of ["general", "runoff", "special", null]) {
+      expect(matchesExistingOfficeholderElectionStage({ ...primary, election_stage: stage }, null, electionSource)).toBe(false);
+    }
+  });
+
+  it("preserves the regular general route and refuses unrelated stages", () => {
+    const general = { ...runoff, election_stage: "general" };
+    expect(matchesExistingOfficeholderElectionStage(general, null)).toBe(true);
+    expect(matchesExistingOfficeholderElectionStage(general, electionSource)).toBe(false);
+    for (const stage of ["primary", "special", null]) {
+      expect(matchesExistingOfficeholderElectionStage({ ...runoff, election_stage: stage }, electionSource)).toBe(false);
+    }
+
+  });
+});
+
+describe("existing officeholder election context", () => {
+  const stateHouse = {
+    district_type: "state_lower",
+    race_type: "office",
+    election_stage: "primary",
+    election_sources: null,
+    office_scope: "state_lower",
+  };
+
+  it.each(["primary", "general", "runoff", "special"])(
+    "supports a verified state legislative %s contest",
+    (stage) => {
+      expect(supportsExistingOfficeholderElection({ ...stateHouse, election_stage: stage }, false)).toBe(true);
+      expect(supportsExistingOfficeholderElection({
+        ...stateHouse, district_type: "state_upper", office_scope: "state_upper", election_stage: stage,
+      }, false)).toBe(true);
+    }
+  );
+
+  it("requires the legislative office to match its chamber and excludes joint tickets", () => {
+    expect(supportsExistingOfficeholderElection({ ...stateHouse, office_scope: null }, false)).toBe(false);
+    expect(supportsExistingOfficeholderElection({ ...stateHouse, office_scope: "state_upper" }, false)).toBe(false);
+    expect(supportsExistingOfficeholderElection({ ...stateHouse, race_type: "ballot_measure" }, false)).toBe(false);
+    expect(supportsExistingOfficeholderElection(stateHouse, true)).toBe(false);
+  });
+
+  it("supports city and county offices only in their own scope", () => {
+    const local = (district_type: string, office_scope: string) => ({ ...stateHouse, district_type, office_scope });
+    expect(supportsExistingOfficeholderElection(local("place", "place"), false)).toBe(true);
+    expect(supportsExistingOfficeholderElection(local("county", "county"), false)).toBe(true);
+    expect(supportsExistingOfficeholderElection(local("county", "place"), false)).toBe(false);
+    expect(supportsExistingOfficeholderElection(local("place", "county"), false)).toBe(false);
+    expect(supportsExistingOfficeholderElection(local("place", "place"), true)).toBe(false);
+  });
+
+  it("preserves the statewide general-election option for both ticket roles", () => {
+    const statewide = { ...stateHouse, district_type: "statewide", office_scope: "statewide" };
+    expect(supportsExistingOfficeholderElection({ ...statewide, election_stage: "general" }, false)).toBe(true);
+    expect(supportsExistingOfficeholderElection({ ...statewide, election_stage: "general" }, true)).toBe(true);
+    expect(supportsExistingOfficeholderElection(statewide, false)).toBe(false);
   });
 });

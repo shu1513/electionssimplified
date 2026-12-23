@@ -11,10 +11,30 @@ import {
   isBlockingCandidateRecordQualityGap,
   listRecordsBeforeSinceDate,
   parseSinceDate,
+  resolveRecordContext,
   validateSinceDateAgainstCheckpoint,
+  validatePartialBatchOptions,
 } from "../../src/scripts/writeManualCandidateRecords.js";
 import { buildManualResearchRepairReport } from "../../src/scripts/manualResearchRepairReport.js";
 import { usLatestLocalDateIso } from "../../src/utils/usLocalDate.js";
+
+describe("resolveRecordContext", () => {
+  it("uses the election or the officeholder term, whichever was passed", () => {
+    expect(resolveRecordContext({ electionId: "e-1", officeholderTermId: null })).toEqual({
+      contextType: "election",
+      contextId: "e-1",
+    });
+    expect(resolveRecordContext({ electionId: null, officeholderTermId: "t-1" })).toEqual({
+      contextType: "officeholder_term",
+      contextId: "t-1",
+    });
+  });
+
+  it("refuses both and neither", () => {
+    expect(() => resolveRecordContext({ electionId: "e-1", officeholderTermId: "t-1" })).toThrow(/not both/);
+    expect(() => resolveRecordContext({ electionId: null, officeholderTermId: null })).toThrow(/--officeholder-term-id/);
+  });
+});
 
 describe("writeManualCandidateRecords quality repair gaps", () => {
   it("turns quality-dropped records into deeper record-only repair instructions", () => {
@@ -483,5 +503,22 @@ describe("annotateDroppedRecordsWithStoredRows", () => {
     );
 
     expect(annotated!.reason).toContain("candidate_records.id rec-1");
+  });
+});
+
+describe("partial records batches", () => {
+  const valid = { strict: true, hasEvidence: true, sinceDate: null, confirmedGapCount: 0 };
+
+  it("allows a strict, evidenced batch from a full sweep", () => {
+    expect(() => validatePartialBatchOptions(valid)).not.toThrow();
+  });
+
+  it.each([
+    { strict: false },
+    { hasEvidence: false },
+    { sinceDate: "2026-12-01" },
+    { confirmedGapCount: 1 },
+  ])("rejects incompatible batch options %j", (options) => {
+    expect(() => validatePartialBatchOptions({ ...valid, ...options })).toThrow(/--partial-batch/);
   });
 });

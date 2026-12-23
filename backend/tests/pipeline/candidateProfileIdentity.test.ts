@@ -1630,3 +1630,42 @@ describe("shared-page websites are not hard identifiers", () => {
     expect(untouched.website).toBe("https://jane.example");
   });
 });
+
+describe("required existing candidate", () => {
+  it("fills the verified existing row when there is no shared hard identifier", async () => {
+    const query = identityQueryMock()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ fec_ids: null, state_filing_ids: null, current_office: null }] })
+      .mockResolvedValueOnce({ rowCount: 1 });
+
+    const result = await findOrCreateCandidateFromProfile({
+      client: { query } as never,
+      profile: profile(),
+      state: "KY",
+      rosterParty: undefined,
+      includeParty: false,
+      requiredExistingCandidateId: "verified-officeholder",
+    });
+
+    expect(result).toEqual({ candidateId: "verified-officeholder", matchedExisting: true });
+    expect(query.mock.calls[3]?.[0]).toContain("UPDATE public.candidates");
+    expect(query.mock.calls[3]?.[1]?.[0]).toBe("verified-officeholder");
+  });
+
+  it("rejects an election link that would resolve to a different candidate", async () => {
+    const query = identityQueryMock()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: "other-candidate" }] });
+
+    await expect(findOrCreateCandidateFromProfile({
+      client: { query } as never,
+      profile: profile(),
+      state: "KY",
+      rosterParty: undefined,
+      includeParty: false,
+      matchByLinkedElectionId: "election",
+      requiredExistingCandidateId: "verified-officeholder",
+    })).rejects.toBeInstanceOf(AmbiguousCandidateIdentityError);
+    expect(query).toHaveBeenCalledTimes(3);
+  });
+});

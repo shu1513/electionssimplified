@@ -300,6 +300,42 @@ describe("listRouteCoverageGaps", () => {
     expect(listRouteCoverageGaps([orphaned])).toEqual([]);
   });
 
+  it("routes an officeholder-term context by the term's office", () => {
+    const officeholderTags = entriesWithIds([
+      "rollcalls",
+      "sponsorship",
+      "executive",
+      "proceedings",
+      "leadership",
+      "outside_chamber",
+      "endorsements",
+    ]);
+    const judicialTags = entriesWithIds(["cases", "discipline", "endorsements"]);
+    const term = { context_type: "officeholder_term" as const, has_held_public_office: true };
+    const sheriff = { ...term, context_office_name: "Sheriff" };
+    const judge = { ...term, context_office_name: "District Judge" };
+
+    expect(listRouteCoverageGaps([detectorRow({ candidate_id: "a", ...sheriff, evidence: officeholderTags })])).toEqual([]);
+    expect(listRouteCoverageGaps([detectorRow({ candidate_id: "b", ...judge, evidence: judicialTags })])).toEqual([]);
+    expect(
+      listRouteCoverageGaps([
+        detectorRow({ candidate_id: "c", ...sheriff, evidence: judicialTags }),
+        detectorRow({ candidate_id: "d", ...judge, evidence: officeholderTags }),
+      ]).map((gap) => gap.candidateId)
+    ).toEqual(["c", "d"]);
+  });
+
+  it("falls back to permitting judicial when the officeholder term row is gone", () => {
+    const orphaned = detectorRow({
+      candidate_id: "orphan-term",
+      context_type: "officeholder_term",
+      context_office_name: null,
+      has_held_public_office: true,
+      evidence: entriesWithIds(["cases", "discipline", "endorsements"]),
+    });
+    expect(listRouteCoverageGaps([orphaned])).toEqual([]);
+  });
+
   it("flags untagged pre-#350 ledgers (the 2026-07-15 cohort) with the no-tags reason", () => {
     const row = detectorRow({
       candidate_id: "a",
