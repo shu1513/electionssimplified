@@ -647,6 +647,83 @@ describe("runManualOfficeholderRosterWrite", () => {
     expect(db.client.release).toHaveBeenCalledTimes(1);
   });
 
+  it("creates a new person when the only same-name candidate is ruled out", async () => {
+    const db = fakeDatabase({
+      candidates: [candidate(), candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA })],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ different_person_from: [OTHER_CANDIDATE_ID] })] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      inserted: 1,
+      candidates_created: 1,
+      name_matches: [],
+      changes: [{ candidate_id: NEW_CANDIDATE_ID, candidate_action: "created" }],
+    });
+    expect(db.writes()[0]?.values[0]).toBe(NEW_CANDIDATE_ID);
+  });
+
+  it("matches the person it created, not the one ruled out, when the payload runs again", async () => {
+    const db = fakeDatabase({
+      candidates: [
+        candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA }),
+        candidate({ id: NEW_CANDIDATE_ID, ...ALEX_RIVERA }),
+      ],
+      terms: [term({ candidate_id: NEW_CANDIDATE_ID })],
+    });
+
+    const result = await runManualOfficeholderRosterWrite({
+      options: options(),
+      rawPayload: { seats: [newCandidateSeat({ different_person_from: [OTHER_CANDIDATE_ID] })] },
+      pool: db.pool,
+    });
+
+    expect(result).toMatchObject({
+      inserted: 0,
+      updated: 1,
+      candidates_created: 0,
+      name_matches: [],
+      changes: [{ candidate_id: NEW_CANDIDATE_ID, candidate_action: "matched" }],
+    });
+  });
+
+  it("fails when a ruled-out id is not a candidate the name matches", async () => {
+    const db = fakeDatabase({
+      candidates: [candidate(), candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA })],
+    });
+
+    await expect(
+      runManualOfficeholderRosterWrite({
+        options: options(),
+        rawPayload: { seats: [newCandidateSeat({ different_person_from: [CANDIDATE_ID] })] },
+        pool: db.pool,
+      })
+    ).rejects.toThrow(`different_person_from ${CANDIDATE_ID} is not a live candidate`);
+    expect(db.candidateInserts()).toHaveLength(0);
+    expect(db.writes()).toHaveLength(0);
+    expect(db.sent("COMMIT")).toBe(false);
+  });
+
+  it("looks up only new links made by name for the name_matches review list", async () => {
+    const db = fakeDatabase({
+      candidates: [candidate(), candidate({ id: OTHER_CANDIDATE_ID, ...ALEX_RIVERA })],
+    });
+
+    await runManualOfficeholderRosterWrite({
+      options: options({ write: false }),
+      rawPayload: { seats: [seat({ seat_label: "A" }), newCandidateSeat({}, { seat_label: "B" })] },
+      pool: db.pool,
+    });
+
+    const lookups = db.client.query.mock.calls.filter(([text]) => text.includes("WITH linked AS"));
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.[1]).toEqual([["seats[1]"], [OTHER_CANDIDATE_ID], [OFFICE_ID], [DISTRICT_ID]]);
+  });
+
   it("creates a minimal candidate when nobody matches and gives the new term that id", async () => {
     const db = fakeDatabase();
 

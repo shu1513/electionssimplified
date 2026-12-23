@@ -114,8 +114,21 @@ describe("parseOfficeholderRosterPayload", () => {
         display_name: "Alex De la Cruz",
         party: "Unknown",
         source_url: NEW_CANDIDATE_SOURCE_URL,
+        different_person_from: [],
       });
     }
+  });
+
+  it("accepts different_person_from as a list of candidate ids and nothing else", () => {
+    const id = "00000000-0000-4000-8000-0000000000c5";
+    const parsed = parseOfficeholderRosterPayload({ seats: [newCandidateSeat({ different_person_from: [id] })] });
+    expect(parsed.ok && parsed.payload.seats[0]?.new_candidate?.different_person_from).toEqual([id]);
+    expect(reasonOf({ seats: [newCandidateSeat({ different_person_from: id })] })).toContain(
+      "seats[0] new_candidate different_person_from must be an array"
+    );
+    expect(reasonOf({ seats: [newCandidateSeat({ different_person_from: ["Alex Rivera"] })] })).toContain(
+      "seats[0] new_candidate different_person_from must hold only UUIDs"
+    );
   });
 
   it("keeps a given display_name and party on a new_candidate", () => {

@@ -27,6 +27,9 @@ export type OfficeholderRosterNewCandidate = {
   party: string;
   // The page that names the person.
   source_url: string;
+  // public.candidates ids of people with the same name who were checked and
+  // are someone else. The writer never links the holder to them.
+  different_person_from: string[];
 };
 
 export type OfficeholderRosterSeat = {
@@ -73,7 +76,14 @@ const ISO_DATE_OR_TIMESTAMP_PATTERN =
 const DATE_FORMAT_HINT =
   'an ISO 8601 date ("2027-01-01", midnight America/New_York) or a timestamp with an offset ("2027-01-03T12:00:00-05:00")';
 
-const NEW_CANDIDATE_KEYS: readonly string[] = ["first_name", "last_name", "display_name", "party", "source_url"];
+const NEW_CANDIDATE_KEYS: readonly string[] = [
+  "first_name",
+  "last_name",
+  "display_name",
+  "party",
+  "source_url",
+  "different_person_from",
+];
 
 const NEW_YORK_HOUR_FORMAT = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -188,6 +198,23 @@ function parseOfficeholderRosterNewCandidate(value: unknown, label: string): Off
     return { ok: false, reason: `${label} source_url must be valid https URL: ${value.source_url}` };
   }
 
+  const differentPersonFrom: string[] = [];
+  if (!isAbsent(value.different_person_from)) {
+    if (!Array.isArray(value.different_person_from)) {
+      return { ok: false, reason: `${label} different_person_from must be an array of public.candidates ids` };
+    }
+    for (const entry of value.different_person_from) {
+      const id = parseUuid(entry);
+      if (!id) {
+        return {
+          ok: false,
+          reason: `${label} different_person_from must hold only UUIDs (public.candidates.id): ${String(entry)}`,
+        };
+      }
+      differentPersonFrom.push(id);
+    }
+  }
+
   const firstName = normalizeText(value.first_name);
   const lastName = normalizeText(value.last_name);
   return {
@@ -200,6 +227,7 @@ function parseOfficeholderRosterNewCandidate(value: unknown, label: string): Off
         : `${firstName} ${lastName}`,
       party: isNonEmptyString(value.party) ? normalizeText(value.party) : "Unknown",
       source_url: sourceUrl,
+      different_person_from: differentPersonFrom,
     },
   };
 }
