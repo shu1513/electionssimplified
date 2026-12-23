@@ -44,6 +44,9 @@
 //   presidential tables, future additions — discovered from the catalog):
 //   rehomed only when the survivor has no rows in the same column; both
 //   sides present is refused rather than guessed at;
+// - officeholder_terms: one person may hold several offices or terms, so both
+//   sides present is fine; refused only when the two hold different seats of
+//   the same office and district at the same time;
 // - candidates already merged into the duplicate are repointed at the
 //   survivor so chains collapse to one hop;
 // - fec_ids / state_filing_ids are unioned onto the survivor (same
@@ -292,6 +295,44 @@ export async function listFkReferences(
     `
   );
   return result.rows.map((row) => ({ table: row.table_name, column: row.column_name }));
+}
+
+const OFFICEHOLDER_TERMS_TABLE = "public.officeholder_terms";
+
+// The table's only overlap rule is one holder per seat, and changing who holds
+// a term cannot break it. What a merge could do is put one person in two seats
+// of the same body at once, which means the two rows are different people or
+// one term is wrong. Either way that is a research question, not a merge.
+async function assertNoOfficeholderTermClash(
+  client: MergeCandidatesClient,
+  mergedId: string,
+  survivorId: string
+): Promise<void> {
+  const clashes = await client.query<{ office: string; district: string; seats: string }>(
+    `
+      SELECT o.canonical_name AS office, di.name AS district,
+             concat_ws(' / ', NULLIF(d.seat_label, ''), NULLIF(s.seat_label, '')) AS seats
+      FROM public.officeholder_terms d
+      JOIN public.officeholder_terms s
+        ON s.candidate_id = $2::uuid
+       AND s.office_id = d.office_id
+       AND s.district_id = d.district_id
+       AND s.term_start < d.term_end
+       AND d.term_start < s.term_end
+      JOIN public.offices o ON o.id = d.office_id
+      JOIN public.districts di ON di.id = d.district_id
+      WHERE d.candidate_id = $1::uuid
+      ORDER BY 1, 2, 3
+    `,
+    [mergedId, survivorId]
+  );
+  if (clashes.rows.length > 0) {
+    throw new Error(
+      "Both candidates hold a seat in the same office and district at the same time: " +
+        clashes.rows.map((row) => `${row.office}, ${row.district} (${row.seats})`).join("; ") +
+        ". Confirm they are one person and correct the wrong term first, then re-run."
+    );
+  }
 }
 
 export async function runMergeCandidates(
@@ -991,7 +1032,9 @@ export async function runMergeCandidates(
         [survivorId]
       );
       const s = Number(survivorCount.rows[0]?.n ?? "0");
-      if (s > 0) {
+      if (s > 0 && table === OFFICEHOLDER_TERMS_TABLE) {
+        await assertNoOfficeholderTermClash(client, mergedId, survivorId);
+      } else if (s > 0) {
         throw new Error(
           `Both candidates have rows in ${table}.${column} (duplicate: ${n}, survivor: ${s}); ` +
             "merging them could collide on the table's unique keys. Resolve those rows first (user decision), then re-run."
