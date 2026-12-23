@@ -24,6 +24,11 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // Sharing a name is not enough when the two names clearly belong to different
 // people: different suffixes (Jr. / III) or different middle names (David
 // Brent Moore / David Andrew Moore) never match; see nameDetailsConflict.
+// When the names alone cannot tell two people apart, the payload says so:
+// new_candidate.not_candidate_ids lists the candidates who were checked and
+// are someone else. The result's name_matches lists every seat about to be
+// linked by name alone, with what that candidate ran for or holds, so a dry run
+// can be reviewed before --write.
 //
 // Seats are applied in payload order. For each one:
 //   - same seat, same term_start, same holder already stored: refresh
@@ -73,7 +78,22 @@ export type ManualOfficeholderRosterWriteResult = {
   closed: number;
   // Candidate profiles created for new_candidate seats (dry run: would be).
   candidates_created: number;
+  // Every new_candidate linked to a stored candidate by name for a term not yet
+  // stored. Check each one is the same person before --write.
+  name_matches: OfficeholderRosterNameMatch[];
   changes: OfficeholderRosterChange[];
+};
+
+export type OfficeholderRosterNameMatch = {
+  seat: string;
+  // The seat being filled, as "office, district".
+  seat_name: string;
+  new_candidate_name: string;
+  candidate_id: string;
+  candidate_name: string;
+  candidate_party: string | null;
+  // What the stored candidate ran for or holds, newest first.
+  candidate_known_for: string[];
 };
 
 type SeatTermRow = {
@@ -149,6 +169,8 @@ function usage(): string {
     '  ("display_name" and "party" are optional). The one live candidate with the same name in the',
     "  district's state is linked; when there is none, a minimal profile is created. Names whose",
     "  suffixes (Jr. / III) or middle names differ are different people and never match.",
+    "  The dry run lists every link made by name under name_matches: check each one. When the stored",
+    '  candidate is someone else, add "not_candidate_ids": ["<that candidate_id>"] to new_candidate.',
     "",
     "See backend/src/contracts/officeholderRosterPayloadContract.ts.",
   ].join("\n");
@@ -481,16 +503,27 @@ async function resolveSeatHolders(input: {
       candidatesByState.set(state, stateCandidates);
     }
 
-    const matches = stateCandidates.filter(
+    const sameName = stateCandidates.filter((row) => personNames.some((name) => row.names.has(name)));
+    // An id that excludes nobody is most likely a typo, and the holder would
+    // then be linked to the very person the payload meant to rule out.
+    const unmatchedId = person.not_candidate_ids.find((id) => !sameName.some((row) => row.id === id));
+    if (unmatchedId !== undefined) {
+      throw new Error(
+        `${label} new_candidate ${person.display_name} not_candidate_ids ${unmatchedId} is not a live ` +
+          `candidate in ${state} that this name matches; fix or remove that id`
+      );
+    }
+    const matches = sameName.filter(
       (row) =>
-        personNames.some((name) => row.names.has(name)) &&
+        !(row.id !== null && person.not_candidate_ids.includes(row.id)) &&
         !row.details.some((detail) => personDetails.some((own) => nameDetailsConflict(detail, own)))
     );
     if (matches.length > 1) {
       const ids = matches.map((row) => row.id ?? `the new candidate from ${row.created_by}`);
       throw new Error(
         `${label} new_candidate ${person.display_name} matches more than one live candidate in ${state} ` +
-          `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate`
+          `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate, or list ` +
+          `the ones who are someone else in not_candidate_ids`
       );
     }
 
@@ -541,6 +574,70 @@ async function resolveSeatHolders(input: {
   }
 
   return { resolved, candidatesCreated };
+}
+
+// The links a person must check: inserts whose holder was found by name. A
+// term already stored for that holder was checked when it was first written.
+async function loadNameMatches(
+  client: PoolClient,
+  changes: readonly OfficeholderRosterChange[]
+): Promise<OfficeholderRosterNameMatch[]> {
+  const linked = changes.filter((change) => change.action === "insert" && change.candidate_action === "matched");
+  if (linked.length === 0) {
+    return [];
+  }
+  const result = await client.query<Omit<OfficeholderRosterNameMatch, "new_candidate_name">>(
+    `
+      WITH linked AS (
+        SELECT *
+        FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::uuid[]) WITH ORDINALITY
+          AS l(seat, candidate_id, office_id, district_id, position)
+      ),
+      known AS (
+        SELECT
+          ce.candidate_id,
+          e.election_date::timestamptz AS at,
+          'ran ' || e.election_date::text || ': ' || e.official_ballot_title || ', ' || d.name AS what
+        FROM public.candidate_elections ce
+        JOIN public.elections e ON e.id = ce.election_id
+        JOIN public.districts d ON d.id = e.district_id
+        WHERE ce.candidate_id = ANY($2::uuid[])
+        UNION ALL
+        SELECT
+          t.candidate_id,
+          t.term_start,
+          'holds from ' || t.term_start::date::text || ': ' || o.canonical_name || ', ' || d.name
+        FROM public.officeholder_terms t
+        JOIN public.offices o ON o.id = t.office_id
+        JOIN public.districts d ON d.id = t.district_id
+        WHERE t.candidate_id = ANY($2::uuid[])
+          -- now() is this transaction's start: leaves out terms this run wrote.
+          AND t.created_at < now()
+      )
+      SELECT
+        l.seat,
+        o.canonical_name || ', ' || d.name AS seat_name,
+        c.id::text AS candidate_id,
+        c.display_name AS candidate_name,
+        c.party AS candidate_party,
+        ARRAY(
+          SELECT k.what FROM known k WHERE k.candidate_id = c.id ORDER BY k.at DESC, k.what
+        ) AS candidate_known_for
+      FROM linked l
+      JOIN public.offices o ON o.id = l.office_id
+      JOIN public.districts d ON d.id = l.district_id
+      JOIN public.candidates c ON c.id = l.candidate_id
+      ORDER BY l.position
+    `,
+    [
+      linked.map((change) => change.seat),
+      linked.map((change) => change.candidate_id),
+      linked.map((change) => change.office_id),
+      linked.map((change) => change.district_id),
+    ]
+  );
+  const names = new Map(linked.map((change) => [change.seat, change.new_candidate_name ?? ""]));
+  return result.rows.map((row) => ({ ...row, new_candidate_name: names.get(row.seat) ?? "" }));
 }
 
 async function lockSeatTerms(client: PoolClient, seat: OfficeholderRosterSeat): Promise<SeatTermRow[]> {
@@ -745,6 +842,8 @@ export async function runManualOfficeholderRosterWrite(input: {
       changes.push(await applySeat({ client, seat, holder, label: `seats[${index}]`, seats, terms, write }));
     }
 
+    const nameMatches = await loadNameMatches(client, changes);
+
     // A dry run sent no writes; the rollback only releases the locks.
     await client.query(write ? "COMMIT" : "ROLLBACK");
 
@@ -754,6 +853,7 @@ export async function runManualOfficeholderRosterWrite(input: {
       updated: changes.filter((change) => change.action === "update").length,
       closed: changes.filter((change) => change.closed !== null).length,
       candidates_created: candidatesCreated,
+      name_matches: nameMatches,
       changes,
     };
   } catch (error) {
