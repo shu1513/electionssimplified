@@ -3321,6 +3321,8 @@ INSERT INTO curated_office_core_areas (scope, canonical_name, slugs) VALUES
     ('county', 'County Board of Review Member', ARRAY['anti_corruption', 'corporate_accountability', 'government_efficiency', 'housing_affordability']::text[]),
     ('county', 'County Attorney (Civil Cases)', ARRAY['civil_rights', 'corporate_accountability', 'environment_and_public_health', 'government_efficiency']::text[]),
     ('county', 'Election Commissioner', ARRAY['anti_corruption', 'data_privacy', 'election_integrity', 'government_efficiency']::text[]),
+    ('county', 'Jury Commissioner', ARRAY['civil_rights', 'criminal_justice_and_civil_liberties', 'data_privacy', 'government_efficiency']::text[]),
+    ('place', 'Tax Collector', ARRAY['anti_corruption', 'government_efficiency', 'government_spending_reduction', 'housing_affordability']::text[]),
     ('county', 'County Clerk', ARRAY['anti_corruption', 'data_privacy', 'election_integrity', 'government_efficiency']::text[]),
     -- Combined office (e.g. Colorado): union of the County Clerk and County
     -- Recorder curated sets, since the officeholder does both jobs.
