@@ -444,6 +444,37 @@ export async function listCandidateElectionLinkFkReferences(
   }));
 }
 
+export function isPairKeyedReference(ref: CandidateElectionLinkFkReference): boolean {
+  return (
+    ref.columnCount === 2 &&
+    (ref.column === "candidate_id" || ref.column === "election_id") &&
+    ref.column === ref.referencedColumn
+  );
+}
+
+// Tables whose FK constraint maps exactly candidate_id -> candidate_id and
+// election_id -> election_id (both columns present, nothing else).
+export function pairKeyedFkTables(references: CandidateElectionLinkFkReference[]): Set<string> {
+  const byConstraint = new Map<string, CandidateElectionLinkFkReference[]>();
+  for (const ref of references) {
+    const key = `${ref.table}|${ref.constraintName}`;
+    byConstraint.set(key, [...(byConstraint.get(key) ?? []), ref]);
+  }
+  const tables = new Set<string>();
+  for (const refs of byConstraint.values()) {
+    const columns = new Set(refs.map((ref) => ref.column));
+    if (
+      refs.length === 2 &&
+      refs.every(isPairKeyedReference) &&
+      columns.has("candidate_id") &&
+      columns.has("election_id")
+    ) {
+      tables.add(refs[0]!.table);
+    }
+  }
+  return tables;
+}
+
 export async function runMoveCandidateElectionLink(
   client: MoveCandidateElectionLinkClient,
   options: MoveCandidateElectionLinkOptions
