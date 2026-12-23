@@ -126,6 +126,7 @@
     "manual:election-results:due": "tsx src/scripts/manualElectionResults.ts due",
     "manual:election-results:context": "tsx src/scripts/manualElectionResults.ts context",
     "manual:election-results:write": "tsx src/scripts/manualElectionResults.ts write",
+    "manual:election-results:correct-advancing": "tsx src/scripts/correctManualAdvancingCandidates.ts",
     "manual:current-ratings:due": "tsx src/scripts/manualCurrentRaceRatings.ts due",
     "manual:current-ratings:context": "tsx src/scripts/manualCurrentRaceRatings.ts context",
     "manual:current-ratings:write": "tsx src/scripts/manualCurrentRaceRatings.ts write",
