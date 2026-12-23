@@ -460,6 +460,26 @@ const SEED_OFFICES: SeedOffice[] = [
     ].join("\n"),
   },
   {
+    // Pennsylvania counties that kept the elected office (migration 401).
+    scope: "county",
+    canonicalName: "Jury Commissioner",
+    summary: [
+      "Building the yearly list of people who can be called for jury duty",
+      "Overseeing the random drawing of names from that list",
+      "Deciding who is qualified to serve on a jury",
+    ].join("\n"),
+  },
+  {
+    // Pennsylvania boroughs elect their own collector (migration 401).
+    scope: "place",
+    canonicalName: "Tax Collector",
+    summary: [
+      "Collecting property taxes for the town, the county, and the schools",
+      "Sending tax bills and taking payments",
+      "Keeping records of what is paid and what is still owed",
+    ].join("\n"),
+  },
+  {
     scope: "county",
     canonicalName: "County Clerk and Recorder",
     summary: [
@@ -1967,6 +1987,16 @@ const SEED_OFFICE_ALIASES: SeedOfficeAlias[] = [
     scope: "county",
     officeCanonicalName: "County Clerk and Recorder",
     aliasText: "Clerk and Recorder",
+  },
+  {
+    scope: "county",
+    officeCanonicalName: "Jury Commissioner",
+    aliasText: "Jury Commissioner",
+  },
+  {
+    scope: "place",
+    officeCanonicalName: "Tax Collector",
+    aliasText: "Tax Collector",
   },
   {
     scope: "county",
