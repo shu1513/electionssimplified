@@ -58,6 +58,10 @@ export type WardBoundaryImport = {
    * instead of a number. Needs `office`, since words match titles loosely. */
   named_seats: boolean;
   seats: WardSeat[];
+  /** Numbered seats of the same body that the whole jurisdiction elects
+   * (Hillsborough County FL's commission districts 5 to 7). They have no
+   * polygon, and their elections stay on the jurisdiction row. */
+  jurisdiction_wide_seats: string[];
   /** Catalog office of the seats to move (for example "City Council
    * Member"); when absent, every matched election must share one office. */
   office: string | null;
@@ -98,6 +102,8 @@ export type WardElectionPlan = {
   jurisdiction_district_id: string;
   jurisdiction_name: string;
   seats: WardSeatElections[];
+  /** Elections of jurisdiction_wide_seats, left where they are. */
+  jurisdiction_wide: { id: string; official_ballot_title: string }[];
   /** Titles that name a ward or district but match no seat in the payload. */
   unmatched: { id: string; official_ballot_title: string }[];
 };
@@ -162,21 +168,31 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
   }
   const named = value.named_seats === true;
   if (!Array.isArray(value.seats) || value.seats.length === 0) throw new Error("seats must list every seat on the map");
+  const seatLabel = (raw: string, path: string): string => {
+    const seat = named ? raw.trim() : raw.trim().toUpperCase();
+    if (named && (!NAMED_SEAT_RE.test(seat) || seat.length > 40)) {
+      throw new Error(`${path} must be a letter or plain words when named_seats is true (A, Northeast)`);
+    }
+    if (!named && !SEAT_RE.test(seat)) throw new Error(`${path} must be a number with an optional letter (1, 10, 1A)`);
+    return seat;
+  };
   const seats: WardSeat[] = value.seats.map((entry, index) => {
     if (!isRecord(entry) || typeof entry.seat !== "string") throw new Error(`seats[${index}] needs a seat string`);
-    const seat = named ? entry.seat.trim() : entry.seat.trim().toUpperCase();
-    if (named && (!NAMED_SEAT_RE.test(seat) || seat.length > 40)) {
-      throw new Error(`seats[${index}].seat must be a letter or plain words when named_seats is true (A, Northeast)`);
-    }
-    if (!named && !SEAT_RE.test(seat)) throw new Error(`seats[${index}].seat must be a number with an optional letter (1, 10, 1A)`);
+    const seat = seatLabel(entry.seat, `seats[${index}].seat`);
     const raw = entry.source_values ?? (entry.source_value === undefined ? undefined : [entry.source_value]);
     if (!Array.isArray(raw) || raw.length === 0 || raw.some((item) => typeof item !== "string" || !item.trim() || item.includes("'"))) {
       throw new Error(`seats[${index}] needs source_value (or source_values) as non-empty unquoted strings`);
     }
     return { seat, source_values: (raw as string[]).map((item) => item.trim()) };
   });
+  const wide = value.jurisdiction_wide_seats ?? [];
+  if (!Array.isArray(wide) || wide.some((entry) => typeof entry !== "string")) {
+    throw new Error("jurisdiction_wide_seats must list seat labels as strings");
+  }
+  const wideSeats = (wide as string[]).map((entry, index) => seatLabel(entry, `jurisdiction_wide_seats[${index}]`));
   const allValues = seats.flatMap((entry) => entry.source_values);
-  if (new Set(seats.map((entry) => seatKey(entry.seat))).size !== seats.length) throw new Error("seats repeat a seat label");
+  const labels = [...seats.map((entry) => entry.seat), ...wideSeats];
+  if (new Set(labels.map(seatKey)).size !== labels.length) throw new Error("seats repeat a seat label");
   if (new Set(allValues).size !== allValues.length) throw new Error("seats repeat a source value");
   const source = value.source;
   if (!isRecord(source) || typeof source.seat_field !== "string") throw new Error("source.seat_field is required");
@@ -206,6 +222,11 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
   if (office !== null && (typeof office !== "string" || office.trim().length < 3)) {
     throw new Error("office must be a catalog office name");
   }
+  // Another body on the same row may use the same numbers, so the office says
+  // whose seats are jurisdiction-wide.
+  if (wideSeats.length > 0 && office === null) {
+    throw new Error("jurisdiction_wide_seats needs the body's catalog office name in office");
+  }
   if (named && office === null) throw new Error("named_seats needs the body's catalog office name in office");
   return {
     state,
@@ -220,6 +241,7 @@ export function parseWardBoundaryImport(value: unknown): WardBoundaryImport {
     trim_to: trimSpec,
     named_seats: named,
     seats,
+    jurisdiction_wide_seats: wideSeats,
     office: office === null ? null : office.trim(),
     from_election_date: fromDate,
     expected_source_sha256: hash,
@@ -342,7 +364,9 @@ export function matchSeat(title: string, seats: readonly WardSeat[]): WardSeat |
 /** Which elections on the jurisdiction row move to which ward row. Only
  * office contests dated on or after from_election_date are considered; a
  * title that names a ward the payload does not list is reported, since a
- * half-moved body would show one ward correctly and another to everyone.
+ * half-moved body would show one ward correctly and another to everyone. A
+ * seat listed in jurisdiction_wide_seats belongs to everyone, so its election
+ * stays put and is listed for the reviewer.
  * A county row carries several bodies with numbered seats (commission
  * districts, school districts, justice precincts), so the matched elections
  * must all belong to one catalog office: the payload's `office`, or the one
@@ -368,13 +392,18 @@ export async function planWardElections(db: Queryable, payload: WardBoundaryImpo
     district_key: wardDistrictKey(payload.body_key, entry.seat),
     elections: [],
   }]));
+  const wideLabels = new Set(payload.jurisdiction_wide_seats);
+  const numbered = [...payload.seats, ...payload.jurisdiction_wide_seats.map((seat) => ({ seat, source_values: [] }))];
+  const jurisdictionWide: WardElectionPlan["jurisdiction_wide"] = [];
   const unmatched: WardElectionPlan["unmatched"] = [];
   const offices = new Set<string>();
   for (const election of elections.rows) {
     const office = election.office_canonical_name ?? null;
     if (payload.office !== null && office !== payload.office) continue;
-    const seat = matchSeat(election.official_ballot_title, payload.seats);
-    if (seat) {
+    const seat = matchSeat(election.official_ballot_title, numbered);
+    if (seat && wideLabels.has(seat.seat)) {
+      jurisdictionWide.push({ id: election.id, official_ballot_title: election.official_ballot_title });
+    } else if (seat) {
       offices.add(office ?? "(no office)");
       bySeat.get(seat.seat)?.elections.push({
         id: election.id,
@@ -390,7 +419,13 @@ export async function planWardElections(db: Queryable, payload: WardBoundaryImpo
   if (offices.size > 1) {
     throw new Error(`Matched elections belong to several offices (${[...offices].sort().join(", ")}); set "office" to the body being imported`);
   }
-  return { jurisdiction_district_id: row.id, jurisdiction_name: row.name, seats: [...bySeat.values()], unmatched };
+  return {
+    jurisdiction_district_id: row.id,
+    jurisdiction_name: row.name,
+    seats: [...bySeat.values()],
+    jurisdiction_wide: jurisdictionWide,
+    unmatched,
+  };
 }
 
 export type WardImportResult = {
