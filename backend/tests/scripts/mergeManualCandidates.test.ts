@@ -464,6 +464,48 @@ describe("runMergeCandidates", () => {
     expect(linkDeleteIndex).toBeGreaterThan(choiceDeleteIndex);
   });
 
+  it("counts rows keyed by candidate and election before deleting a duplicate link", async () => {
+    const clientWith = (n: string) =>
+      buildClient(
+        happyResponses({
+          "FROM public.candidate_elections\n        WHERE candidate_id = ANY": [
+            [
+              linkRow(),
+              linkRow({ id: SURVIVOR_LINK_ID, candidate_id: SURVIVOR }),
+              linkRow({ id: "66666666-6666-6666-6666-666666666666", election_id: ELECTION_B }),
+            ],
+          ],
+          "'public.candidate_elections'::regclass": [
+            ["candidate_id", "election_id"].map((column) => ({
+              constraint_name: "co_native_receipt_sources_candidate_id_election_id_fkey",
+              table_name: "co_native_receipt_sources",
+              column_name: column,
+              referenced_column: column,
+              column_count: 2,
+            })),
+          ],
+          "FROM co_native_receipt_sources WHERE": [[{ n }]],
+        })
+      );
+
+    const referenced = clientWith("2");
+    await expect(run({ query: referenced.query })).rejects.toThrow(
+      /still referenced.*co_native_receipt_sources \(2\)/
+    );
+    expect(referenced.calls.some((call) => call.text.includes("DELETE FROM public.candidate_elections"))).toBe(false);
+
+    const clear = clientWith("0");
+    await run({ query: clear.query });
+    // Only the shared election's link is deleted; the other one is rehomed.
+    expect(clear.calls.find((call) => call.text.includes("FROM co_native_receipt_sources WHERE"))?.values).toEqual([
+      MERGED,
+      [ELECTION_A],
+    ]);
+    expect(clear.calls.find((call) => call.text.includes("DELETE FROM public.candidate_elections"))?.values).toEqual([
+      [LINK_ID],
+    ]);
+  });
+
   it("refuses duplicate-link deletion under an unknown composite FK onto candidate_elections", async () => {
     const { query } = buildClient(
       happyResponses({
@@ -487,6 +529,13 @@ describe("runMergeCandidates", () => {
               table_name: "public.future_table",
               column_name: "candidate_id",
               referenced_column: "candidate_id",
+              column_count: 2,
+            },
+            {
+              constraint_name: "fk_future_composite",
+              table_name: "public.future_table",
+              column_name: "status",
+              referenced_column: "status",
               column_count: 2,
             },
           ],

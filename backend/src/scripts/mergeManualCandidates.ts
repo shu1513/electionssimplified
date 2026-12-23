@@ -64,7 +64,9 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 import { requireLocalDatabaseTarget } from "./localDatabaseGuard.js";
 import {
   isManualCandidateFinanceTargetFkReference,
+  isPairKeyedReference,
   listCandidateElectionLinkFkReferences,
+  pairKeyedFkTables,
 } from "./moveManualCandidateElectionLink.js";
 
 type QueryResultLike<T> = { rows: T[] };
@@ -551,10 +553,11 @@ export async function runMergeCandidates(
     // Deleting a duplicate link must not cascade dependents away
     // (fl_candidate_finance_outside_group_links references
     // candidate_elections.id with ON DELETE CASCADE). Checked dynamically so
-    // future link-scoped tables block too. The per-column count is only
-    // meaningful for a single-column FK onto id; any other shape is refused
-    // outright instead of guessed at (same rule as the link-move script) —
-    // except the choices FK, whose rows were reconciled just above.
+    // future link-scoped tables block too. Two FK shapes can be counted: one
+    // column onto id, and the pair onto (candidate_id, election_id), which the
+    // reported-finance tables use. Any other shape is refused outright instead
+    // of guessed at — except the choices FK, whose rows were reconciled just
+    // above.
     if (duplicateLinkIds.length > 0) {
       const linkReferences = (await listCandidateElectionLinkFkReferences(client)).filter(
         (ref) =>
@@ -562,9 +565,11 @@ export async function runMergeCandidates(
           ref.constraintName !== "fk_user_election_choices_candidacy" &&
           !isManualCandidateFinanceTargetFkReference(ref)
       );
+      const pairTables = pairKeyedFkTables(linkReferences);
+      const idReferences = linkReferences.filter((ref) => !pairTables.has(ref.table) || !isPairKeyedReference(ref));
       const unsupported = [
         ...new Set(
-          linkReferences
+          idReferences
             .filter((ref) => ref.columnCount !== 1 || ref.referencedColumn !== "id")
             .map((ref) => `${ref.table}.${ref.constraintName}`)
         ),
@@ -572,13 +577,13 @@ export async function runMergeCandidates(
       if (unsupported.length > 0) {
         throw new Error(
           `Foreign keys onto candidate_elections whose shape this guard cannot check ` +
-            `(composite, or not referencing id): ${unsupported.join(", ")}. ` +
+            `(neither id nor candidate_id + election_id): ${unsupported.join(", ")}. ` +
             "Refusing the duplicate-link delete; extend the guard before merging under such constraints."
         );
       }
       const blocking: string[] = [];
       const counted = new Set<string>();
-      for (const { table, column } of linkReferences) {
+      for (const { table, column } of idReferences) {
         const key = `${table}.${column}`;
         if (counted.has(key)) continue;
         counted.add(key);
@@ -588,6 +593,17 @@ export async function runMergeCandidates(
         );
         const n = Number(countResult.rows[0]?.n ?? "0");
         if (n > 0) blocking.push(`${key} (${n})`);
+      }
+      const duplicateElectionIds = mergedLinks
+        .filter((link) => survivorLinkByElection.has(link.election_id))
+        .map((link) => link.election_id);
+      for (const table of pairTables) {
+        const countResult = await client.query<{ n: string }>(
+          `SELECT count(*)::text AS n FROM ${table} WHERE candidate_id = $1::uuid AND election_id = ANY($2::uuid[])`,
+          [mergedId, duplicateElectionIds]
+        );
+        const n = Number(countResult.rows[0]?.n ?? "0");
+        if (n > 0) blocking.push(`${table} (${n})`);
       }
       if (blocking.length > 0) {
         throw new Error(
