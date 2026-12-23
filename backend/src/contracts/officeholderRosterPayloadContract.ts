@@ -29,7 +29,7 @@ export type OfficeholderRosterNewCandidate = {
   source_url: string;
   // public.candidates ids of people with the same name who were checked and
   // are someone else. The writer never links the holder to them.
-  different_person_from: string[];
+  not_candidate_ids: string[];
 };
 
 export type OfficeholderRosterSeat = {
@@ -82,7 +82,7 @@ const NEW_CANDIDATE_KEYS: readonly string[] = [
   "display_name",
   "party",
   "source_url",
-  "different_person_from",
+  "not_candidate_ids",
 ];
 
 const NEW_YORK_HOUR_FORMAT = new Intl.DateTimeFormat("en-US", {
@@ -198,20 +198,20 @@ function parseOfficeholderRosterNewCandidate(value: unknown, label: string): Off
     return { ok: false, reason: `${label} source_url must be valid https URL: ${value.source_url}` };
   }
 
-  const differentPersonFrom: string[] = [];
-  if (!isAbsent(value.different_person_from)) {
-    if (!Array.isArray(value.different_person_from)) {
-      return { ok: false, reason: `${label} different_person_from must be an array of public.candidates ids` };
+  const notCandidateIds: string[] = [];
+  if (!isAbsent(value.not_candidate_ids)) {
+    if (!Array.isArray(value.not_candidate_ids)) {
+      return { ok: false, reason: `${label} not_candidate_ids must be an array of public.candidates ids` };
     }
-    for (const entry of value.different_person_from) {
+    for (const entry of value.not_candidate_ids) {
       const id = parseUuid(entry);
       if (!id) {
         return {
           ok: false,
-          reason: `${label} different_person_from must hold only UUIDs (public.candidates.id): ${String(entry)}`,
+          reason: `${label} not_candidate_ids must hold only UUIDs (public.candidates.id): ${String(entry)}`,
         };
       }
-      differentPersonFrom.push(id);
+      notCandidateIds.push(id);
     }
   }
 
@@ -227,7 +227,7 @@ function parseOfficeholderRosterNewCandidate(value: unknown, label: string): Off
         : `${firstName} ${lastName}`,
       party: isNonEmptyString(value.party) ? normalizeText(value.party) : "Unknown",
       source_url: sourceUrl,
-      different_person_from: differentPersonFrom,
+      not_candidate_ids: notCandidateIds,
     },
   };
 }

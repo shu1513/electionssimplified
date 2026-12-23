@@ -114,20 +114,20 @@ describe("parseOfficeholderRosterPayload", () => {
         display_name: "Alex De la Cruz",
         party: "Unknown",
         source_url: NEW_CANDIDATE_SOURCE_URL,
-        different_person_from: [],
+        not_candidate_ids: [],
       });
     }
   });
 
-  it("accepts different_person_from as a list of candidate ids and nothing else", () => {
+  it("accepts not_candidate_ids as a list of candidate ids and nothing else", () => {
     const id = "00000000-0000-4000-8000-0000000000c5";
-    const parsed = parseOfficeholderRosterPayload({ seats: [newCandidateSeat({ different_person_from: [id] })] });
-    expect(parsed.ok && parsed.payload.seats[0]?.new_candidate?.different_person_from).toEqual([id]);
-    expect(reasonOf({ seats: [newCandidateSeat({ different_person_from: id })] })).toContain(
-      "seats[0] new_candidate different_person_from must be an array"
+    const parsed = parseOfficeholderRosterPayload({ seats: [newCandidateSeat({ not_candidate_ids: [id] })] });
+    expect(parsed.ok && parsed.payload.seats[0]?.new_candidate?.not_candidate_ids).toEqual([id]);
+    expect(reasonOf({ seats: [newCandidateSeat({ not_candidate_ids: id })] })).toContain(
+      "seats[0] new_candidate not_candidate_ids must be an array"
     );
-    expect(reasonOf({ seats: [newCandidateSeat({ different_person_from: ["Alex Rivera"] })] })).toContain(
-      "seats[0] new_candidate different_person_from must hold only UUIDs"
+    expect(reasonOf({ seats: [newCandidateSeat({ not_candidate_ids: ["Alex Rivera"] })] })).toContain(
+      "seats[0] new_candidate not_candidate_ids must hold only UUIDs"
     );
   });
 

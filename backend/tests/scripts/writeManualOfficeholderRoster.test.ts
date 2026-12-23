@@ -654,7 +654,7 @@ describe("runManualOfficeholderRosterWrite", () => {
 
     const result = await runManualOfficeholderRosterWrite({
       options: options(),
-      rawPayload: { seats: [newCandidateSeat({ different_person_from: [OTHER_CANDIDATE_ID] })] },
+      rawPayload: { seats: [newCandidateSeat({ not_candidate_ids: [OTHER_CANDIDATE_ID] })] },
       pool: db.pool,
     });
 
@@ -678,7 +678,7 @@ describe("runManualOfficeholderRosterWrite", () => {
 
     const result = await runManualOfficeholderRosterWrite({
       options: options(),
-      rawPayload: { seats: [newCandidateSeat({ different_person_from: [OTHER_CANDIDATE_ID] })] },
+      rawPayload: { seats: [newCandidateSeat({ not_candidate_ids: [OTHER_CANDIDATE_ID] })] },
       pool: db.pool,
     });
 
@@ -699,10 +699,10 @@ describe("runManualOfficeholderRosterWrite", () => {
     await expect(
       runManualOfficeholderRosterWrite({
         options: options(),
-        rawPayload: { seats: [newCandidateSeat({ different_person_from: [CANDIDATE_ID] })] },
+        rawPayload: { seats: [newCandidateSeat({ not_candidate_ids: [CANDIDATE_ID] })] },
         pool: db.pool,
       })
-    ).rejects.toThrow(`different_person_from ${CANDIDATE_ID} is not a live candidate`);
+    ).rejects.toThrow(`not_candidate_ids ${CANDIDATE_ID} is not a live candidate`);
     expect(db.candidateInserts()).toHaveLength(0);
     expect(db.writes()).toHaveLength(0);
     expect(db.sent("COMMIT")).toBe(false);

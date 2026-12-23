@@ -25,7 +25,7 @@ import { assertKnownCliFlags } from "./manualCliFlags.js";
 // people: different suffixes (Jr. / III) or different middle names (David
 // Brent Moore / David Andrew Moore) never match; see nameDetailsConflict.
 // When the names alone cannot tell two people apart, the payload says so:
-// new_candidate.different_person_from lists the candidates who were checked and
+// new_candidate.not_candidate_ids lists the candidates who were checked and
 // are someone else. The result's name_matches lists every seat about to be
 // linked by name alone, with what that candidate ran for or holds, so a dry run
 // can be reviewed before --write.
@@ -170,7 +170,7 @@ function usage(): string {
     "  district's state is linked; when there is none, a minimal profile is created. Names whose",
     "  suffixes (Jr. / III) or middle names differ are different people and never match.",
     "  The dry run lists every link made by name under name_matches: check each one. When the stored",
-    '  candidate is someone else, add "different_person_from": ["<that candidate_id>"] to new_candidate.',
+    '  candidate is someone else, add "not_candidate_ids": ["<that candidate_id>"] to new_candidate.',
     "",
     "See backend/src/contracts/officeholderRosterPayloadContract.ts.",
   ].join("\n");
@@ -503,27 +503,27 @@ async function resolveSeatHolders(input: {
       candidatesByState.set(state, stateCandidates);
     }
 
-    const sameName = stateCandidates.filter(
-      (row) =>
-        personNames.some((name) => row.names.has(name)) &&
-        !row.details.some((detail) => personDetails.some((own) => nameDetailsConflict(detail, own)))
-    );
+    const sameName = stateCandidates.filter((row) => personNames.some((name) => row.names.has(name)));
     // An id that excludes nobody is most likely a typo, and the holder would
     // then be linked to the very person the payload meant to rule out.
-    const unmatchedId = person.different_person_from.find((id) => !sameName.some((row) => row.id === id));
+    const unmatchedId = person.not_candidate_ids.find((id) => !sameName.some((row) => row.id === id));
     if (unmatchedId !== undefined) {
       throw new Error(
-        `${label} new_candidate ${person.display_name} different_person_from ${unmatchedId} is not a live ` +
+        `${label} new_candidate ${person.display_name} not_candidate_ids ${unmatchedId} is not a live ` +
           `candidate in ${state} that this name matches; fix or remove that id`
       );
     }
-    const matches = sameName.filter((row) => row.id === null || !person.different_person_from.includes(row.id));
+    const matches = sameName.filter(
+      (row) =>
+        !(row.id !== null && person.not_candidate_ids.includes(row.id)) &&
+        !row.details.some((detail) => personDetails.some((own) => nameDetailsConflict(detail, own)))
+    );
     if (matches.length > 1) {
       const ids = matches.map((row) => row.id ?? `the new candidate from ${row.created_by}`);
       throw new Error(
         `${label} new_candidate ${person.display_name} matches more than one live candidate in ${state} ` +
           `(${ids.join(", ")}); put the right candidate_id in the payload instead of new_candidate, or list ` +
-          `the ones who are someone else in different_person_from`
+          `the ones who are someone else in not_candidate_ids`
       );
     }
 
