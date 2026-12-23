@@ -233,6 +233,31 @@ describe("zipped KML boundary sources", () => {
     await expect(fetchLocalBoundarySource(strict, twice)).rejects.toThrow(/incomplete or duplicated/);
   });
 
+  it("skips a dissolved layer's shapeless specks but still needs a real piece", async () => {
+    const precinct = parseLocalBoundaryImport({
+      ...rtdO,
+      sources: [{ kind: "arcgis", url: LAYER, match: { field: "GEOID", values: ["51510000307"] }, dissolve: true }],
+    });
+    const feature = (geometry: unknown) => ({ type: "Feature", properties: { GEOID: "51510000307" }, geometry });
+    const speck = { type: "Polygon", coordinates: [[[0, 0], [1e-7, 0], [0, 1e-7], [0, 0]]] };
+    const answer = (features: unknown[]) => vi.fn(async () => ({
+      ok: true, status: 200, json: async () => ({ type: "FeatureCollection", features }),
+    }));
+    const source = await fetchLocalBoundarySource(precinct, answer([feature(square(0, 0, 1, 1)), feature(null), feature(speck)]));
+    expect(source.geometry).toEqual(square(0, 0, 1, 1));
+
+    await expect(fetchLocalBoundarySource(precinct, answer([feature(null), feature(speck)]))).rejects.toThrow(/unusable geometry/);
+    // Campbell County VA, precinct 401: a needle beside the real piece.
+    const needle = [[[-78.9407557506631, 37.2839364749144], [-78.9408059170802, 37.2839499820429],
+      [-78.9408192669436, 37.2839536029078], [-78.9407557506631, 37.2839364749144]]];
+    const mixed = { type: "MultiPolygon", coordinates: [needle, square(0, 0, 1, 1).coordinates] };
+    expect((await fetchLocalBoundarySource(precinct, answer([feature(mixed)]))).geometry)
+      .toEqual(square(0, 0, 1, 1));
+    // A broken piece of real size is still an error, not a speck.
+    const open = { type: "Polygon", coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1]]] };
+    await expect(fetchLocalBoundarySource(precinct, answer([feature(square(0, 0, 1, 1)), feature(open)]))).rejects.toThrow(/unusable geometry/);
+  });
+
   it("fetches an html_geojson source and reads the FeatureCollection a web map page embeds", async () => {
     // Redistricting Partners publishes California college-board plans as
     // Folium pages: the GeoJSON sits in a JavaScript literal.
