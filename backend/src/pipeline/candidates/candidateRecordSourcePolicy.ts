@@ -689,6 +689,36 @@ export const LISTED_SOURCE_DOMAIN_ADDITIONS: Readonly<
       "https://web.archive.org/web/20161117233502/http://www.thenevadaindependent.com:80/",
     ],
   },
+  "salisburypost.com": {
+    addedOn: "2026-12-28",
+    listingPath: "owner_directed",
+    rationale:
+      "The Salisbury Post is the newspaper of Rowan County, North Carolina, founded in 1905 and owned by Boone Newspapers, with a named publisher and editor; the site has been live since 1998. Listed via the OWNER-DIRECTED path: the repo owner directed the listing by name on 2026-12-28, subject to vetting steps 1-4, which it then passed.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/Salisbury_Post",
+      "https://web.archive.org/web/19980206113931/http://salisburypost.com:80/",
+    ],
+  },
+  "veronews.com": {
+    addedOn: "2026-12-28",
+    listingPath: "owner_directed",
+    rationale:
+      "VeroNews.com is the news site of Vero Beach 32963 Media, which publishes weekly newspapers in Indian River County, Florida, under publisher Milton Benjamin, a former Washington Post foreign editor, with named reporters on story bylines; the domain has been live since 2000. Listed via the OWNER-DIRECTED path: the repo owner directed the listing by name on 2026-12-28, subject to vetting steps 1-4, which it then passed.",
+    evidence: [
+      "https://www.editorandpublisher.com/stories/pulling-in-the-net-at-a-beach,100936",
+      "https://web.archive.org/web/20001000032144/http://www.veronews.com:80/",
+    ],
+  },
+  "randolphhub.com": {
+    addedOn: "2026-12-28",
+    listingPath: "owner_directed",
+    rationale:
+      "Randolph Hub is a weekly newspaper in Asheboro, North Carolina, started in 2021 by former Courier-Tribune journalists, with owner and editor Ray Criscoe and named reporters; the site has been live since September 2021. Listed via the OWNER-DIRECTED path: the repo owner directed the listing by name on 2026-12-28, subject to vetting steps 1-4, which it then passed.",
+    evidence: [
+      "https://randolphnewsnow.com/2021/09/local-news-making-a-comeback-pt1-randolph-hub/",
+      "https://web.archive.org/web/20210926061519/https://www.randolphhub.com/",
+    ],
+  },
 };
 
 // Exported ONLY so the policy test can pin this list to exactly
