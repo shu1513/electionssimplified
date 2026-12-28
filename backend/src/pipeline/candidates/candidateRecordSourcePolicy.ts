@@ -678,6 +678,17 @@ export const LISTED_SOURCE_DOMAIN_ADDITIONS: Readonly<
       "https://web.archive.org/web/20090923020730/http://www.voiceofoc.org:80/",
     ],
   },
+  "thenevadaindependent.com": {
+    addedOn: "2026-12-26",
+    listingPath: "owner_directed",
+    rationale:
+      "The Nevada Independent is a nonprofit statewide newsroom covering Nevada government and politics, launched in January 2017 by veteran journalist Jon Ralston, with named editors and reporters; the site has been live since November 2016. Listed via the OWNER-DIRECTED path: the repo owner directed the listing on 2026-12-26, subject to vetting steps 1-4, which it then passed.",
+    evidence: [
+      "https://en.wikipedia.org/wiki/The_Nevada_Independent",
+      "https://knpr.org/dc-blog/independent-day-jon-ralston-launch-news-website",
+      "https://web.archive.org/web/20161117233502/http://www.thenevadaindependent.com:80/",
+    ],
+  },
 };
 
 // Exported ONLY so the policy test can pin this list to exactly
